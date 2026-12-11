@@ -13,6 +13,7 @@ COPY deploy/start.sh deploy/start.sh
 RUN chmod +x deploy/start.sh
 
 ENV SOCIAL_PORT=8800
+RUN mkdir -p /srv/data
 EXPOSE 8800
 
 CMD ["deploy/start.sh"]

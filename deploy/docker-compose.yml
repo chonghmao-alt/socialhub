@@ -8,6 +8,9 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    volumes:
+      # SQLite 数据持久化（DATABASE_URL=sqlite:////srv/data/socialhub.db）
+      - ../data:/srv/data
     ports:
       - '127.0.0.1:8800:8800'
     # 数据库与 quanterm postgres 同网时用外部网络直连：
