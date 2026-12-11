@@ -357,9 +357,9 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
   const zoomScale = 0.72
 
   return (
-    <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+    <div className="card-studio" style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
       {/* 左：编辑区 */}
-      <Card size="small" style={{ width: 400, flexShrink: 0 }}>
+      <Card className="card-studio__controls" size="small" style={{ width: 400, flexShrink: 0 }}>
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
           <div>
             <Text strong>人设</Text>
@@ -459,8 +459,9 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
       </Card>
 
       {/* 右：预览区 */}
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div className="card-studio__preview-wrap" style={{ flex: 1, minWidth: 0 }}>
         <Card
+          className="card-studio__preview"
           size="small"
           title={
             <Space>

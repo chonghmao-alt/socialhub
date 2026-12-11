@@ -37,6 +37,12 @@ import {
   CheckCircleOutlined,
   PictureOutlined,
   KeyOutlined,
+  HomeOutlined,
+  SearchOutlined,
+  ScheduleOutlined,
+  UserOutlined,
+  HistoryOutlined,
+  WarningOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 
@@ -200,6 +206,8 @@ const SocialHub: React.FC = () => {
   const [activePlan, setActivePlan] = useState<ContentPlan | null>(null)
   const [planGroupModal, setPlanGroupModal] = useState<Partial<ContentPlan> | null>(null)
   const [planSelectedKeys, setPlanSelectedKeys] = useState<React.Key[]>([])
+  const [postSearch, setPostSearch] = useState('')
+  const [postStatus, setPostStatus] = useState('all')
   const [loading, setLoading] = useState(false)
 
   // 弹窗状态
@@ -210,8 +218,8 @@ const SocialHub: React.FC = () => {
   const [recordModal, setRecordModal] = useState<PublishRecord | null>(null)
   const [planModal, setPlanModal] = useState<Partial<PlanItem> | null>(null)
 
-  // 图卡工坊：当前激活页签 + 从内容工作台带入的草稿种子
-  const [activeTab, setActiveTab] = useState('posts')
+  // 工作区导航 + 从内容库带入的图卡草稿种子
+  const [activeTab, setActiveTab] = useState('overview')
   const [cardSeed, setCardSeed] = useState<CardSeed | null>(null)
 
   // 访问令牌弹窗
@@ -406,6 +414,30 @@ const SocialHub: React.FC = () => {
     } catch (e) {
       message.error((e as Error).message)
     }
+  }
+
+  const createDraft = () => {
+    if (personas.length === 0) {
+      message.info('请先在「账号与人设」中创建人设')
+      setActiveTab('accounts')
+      return
+    }
+    setPostDrawer({
+      persona_id: personas[0].id,
+      title: '',
+      body: '',
+      tags: [],
+      taboo_hits: [],
+      status: 'draft',
+      source: 'manual',
+      plan_item_id: null,
+    })
+  }
+
+  const openGenerate = (values?: Partial<{ persona_id: number; topic: string; pillar: string; plan_item_id: number }>) => {
+    generateForm.resetFields()
+    if (values) generateForm.setFieldsValue(values)
+    setGenerateModal(true)
   }
 
   const copyPost = (post: Post) => {
@@ -1035,86 +1067,139 @@ const SocialHub: React.FC = () => {
   const selectedPlanAccount = accounts.find(
     (account) => account.id === selectedPlanPersona?.account_id,
   )
+  const sortedDrafts = [...posts]
+    .filter((post) => post.status === 'draft')
+    .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+  const upcomingTopics = [...planItems]
+    .filter((item) => item.status === 'planned')
+    .sort((a, b) => a.planned_date.localeCompare(b.planned_date))
+  const filteredPosts = posts.filter((post) => {
+    const query = postSearch.trim().toLowerCase()
+    const matchesQuery = !query || `${post.title} ${post.body} ${post.tags.join(' ')} ${personaName(post.persona_id)}`.toLowerCase().includes(query)
+    return matchesQuery && (postStatus === 'all' || post.status === postStatus)
+  })
+  const redlineCount = posts.filter((post) => post.taboo_hits.length > 0).length
+  const pageTitles: Record<string, string> = {
+    overview: '创作总览', posts: '内容库', plan: '选题规划', cards: '图卡工坊', records: '发布记录', accounts: '账号与人设',
+  }
+  const editingPersona = personas.find((persona) => persona.id === postDrawer?.persona_id)
+  const liveTabooHits = editingPersona?.taboo_words.filter((word) =>
+    `${postDrawer?.title || ''} ${postDrawer?.body || ''}`.toLowerCase().includes(word.toLowerCase()),
+  ) ?? []
 
   return (
-    <div className="social-hub">
-      <header className="social-hub__header">
-        <div className="social-hub__heading">
-          <span className="social-hub__brand-icon">
-            <ShareAltOutlined />
-          </span>
-          <div>
-            <Title level={4} className="social-hub__title">
-              社交分享中心
-            </Title>
-            <Text type="secondary">
-              从账号人设、选题规划到发帖留档，一站式管理多平台内容
-            </Text>
+    <div className="studio-shell">
+      <aside className="studio-sidebar">
+        <button className="studio-brand" onClick={() => setActiveTab('overview')}>
+          <span className="studio-brand__mark"><ShareAltOutlined /></span>
+          <span><strong>SocialHub</strong><small>CONTENT STUDIO</small></span>
+        </button>
+        <div className="studio-sidebar__label">工作区</div>
+        <nav className="studio-nav" aria-label="主导航">
+          <button className={activeTab === 'overview' ? 'is-active' : ''} onClick={() => setActiveTab('overview')}><HomeOutlined /><span className="studio-nav__text">创作总览</span></button>
+          <button className={activeTab === 'posts' ? 'is-active' : ''} onClick={() => setActiveTab('posts')}><FileTextOutlined /><span className="studio-nav__text">内容库</span><em>{posts.length}</em></button>
+          <button className={activeTab === 'plan' ? 'is-active' : ''} onClick={() => setActiveTab('plan')}><ScheduleOutlined /><span className="studio-nav__text">选题规划</span><em>{upcomingTopics.length}</em></button>
+          <button className={activeTab === 'cards' ? 'is-active' : ''} onClick={() => setActiveTab('cards')}><PictureOutlined /><span className="studio-nav__text">图卡工坊</span></button>
+          <button className={activeTab === 'records' ? 'is-active' : ''} onClick={() => setActiveTab('records')}><HistoryOutlined /><span className="studio-nav__text">发布记录</span><em>{records.length}</em></button>
+        </nav>
+        <div className="studio-sidebar__label studio-sidebar__label--manage">管理</div>
+        <nav className="studio-nav studio-nav--manage">
+          <button className={activeTab === 'accounts' ? 'is-active' : ''} onClick={() => setActiveTab('accounts')}><UserOutlined /><span className="studio-nav__text">账号与人设</span></button>
+        </nav>
+        <div className="studio-sidebar__spacer" />
+        <div className="studio-sidebar__profile">
+          <span className="studio-avatar">{personas[0]?.name?.slice(0, 1) || 'S'}</span>
+          <span className="studio-sidebar__profile-copy"><strong>{personas[0]?.name || '欢迎使用'}</strong><small>{accounts.length} 个社交账号</small></span>
+        </div>
+        <Button className="studio-token-button" type="text" icon={<KeyOutlined />} onClick={() => {
+          tokenForm.setFieldsValue({ token: readAuthToken() })
+          setTokenModal(true)
+        }}>访问令牌</Button>
+      </aside>
+
+      <main className="social-hub">
+        <header className="social-hub__header">
+          <div className="social-hub__heading">
+            <div>
+              <div className="studio-breadcrumb">SOCIALHUB <span>/</span> WORKSPACE</div>
+              <Title level={4} className="social-hub__title">{pageTitles[activeTab] || '创作工作台'}</Title>
+            </div>
           </div>
-        </div>
-        <Space>
-          <Button
-            icon={<KeyOutlined />}
-            title="配置访问令牌（后端 SOCIAL_AUTH_TOKEN）"
-            onClick={() => {
-              tokenForm.setFieldsValue({ token: readAuthToken() })
-              setTokenModal(true)
-            }}
-          >
-            令牌
-          </Button>
-          <Button icon={<ReloadOutlined />} onClick={loadAll} loading={loading}>
-            刷新
-          </Button>
-        </Space>
-      </header>
+          <Space>
+            <span className="studio-date">{dayjs().format('YYYY年M月D日')}</span>
+            <Button icon={<ReloadOutlined />} onClick={loadAll} loading={loading}>刷新</Button>
+          </Space>
+        </header>
 
-      <section className="social-hub__overview" aria-label="内容概览">
-        <div className="social-hub__overview-item">
-          <span className="social-hub__overview-label"><FileTextOutlined /> 待处理草稿</span>
-          <strong>{draftCount}</strong>
-        </div>
-        <div className="social-hub__overview-item">
-          <span className="social-hub__overview-label"><CalendarOutlined /> 进行中规划</span>
-          <strong>{activePlanCount}</strong>
-        </div>
-        <div className="social-hub__overview-item">
-          <span className="social-hub__overview-label"><CheckCircleOutlined /> 已发布内容</span>
-          <strong>{publishedCount}</strong>
-        </div>
-      </section>
+        {activeTab === 'overview' && (
+          <div className="studio-dashboard">
+            <section className="studio-hero">
+              <div className="studio-hero__copy">
+                <span className="studio-eyebrow">CONTENT, WITH INTENTION</span>
+                <h1>让每个好想法，<br />都有下一步。</h1>
+                <p>从选题、起草到图卡和发布记录，把内容创作变成一条清晰的工作流。</p>
+                <div className="studio-hero__actions">
+                  <Button type="primary" icon={<PlusOutlined />} onClick={createDraft}>新建草稿</Button>
+                  <Button className="studio-hero__secondary" icon={<RocketOutlined />} onClick={() => openGenerate()}>AI 起草</Button>
+                  <Button className="studio-hero__text-button" onClick={() => setActiveTab('plan')}>规划选题 <span>→</span></Button>
+                </div>
+              </div>
+              <div className="studio-hero__art" aria-hidden="true">
+                <div className="studio-orbit studio-orbit--one" /><div className="studio-orbit studio-orbit--two" />
+                <span className="studio-art-card studio-art-card--back">IDEA<br /><b>→</b></span>
+                <span className="studio-art-card studio-art-card--front"><FileTextOutlined /><b>MAKE<br />IT CLEAR</b><i>01 / 03</i></span>
+                <span className="studio-art-spark">✳</span>
+              </div>
+            </section>
 
-      <Tabs
-        className="social-hub__tabs"
-        activeKey={activeTab}
-        onChange={setActiveTab}
-        items={[
+            <section className="studio-metrics" aria-label="内容概览">
+              <button className="studio-metric" onClick={() => { setPostStatus('draft'); setActiveTab('posts') }}><span className="studio-metric__icon studio-metric__icon--mint"><FileTextOutlined /></span><span><small>待处理草稿</small><strong>{draftCount}</strong></span><i>查看内容 →</i></button>
+              <button className="studio-metric" onClick={() => setActiveTab('plan')}><span className="studio-metric__icon studio-metric__icon--amber"><CalendarOutlined /></span><span><small>待推进选题</small><strong>{upcomingTopics.length}</strong></span><i>打开规划 →</i></button>
+              <button className="studio-metric" onClick={() => { setPostStatus('all'); setPostSearch(''); setActiveTab('posts') }}><span className="studio-metric__icon studio-metric__icon--rose"><CheckCircleOutlined /></span><span><small>已发布内容</small><strong>{publishedCount}</strong></span><i>内容归档 →</i></button>
+              <div className="studio-metric"><span className="studio-metric__icon studio-metric__icon--violet"><ShareAltOutlined /></span><span><small>活跃内容规划</small><strong>{activePlanCount}</strong></span><i>{redlineCount ? `${redlineCount} 篇需检查` : '状态良好'}</i></div>
+            </section>
+
+            <div className="studio-dashboard__grid">
+              <section className="studio-panel">
+                <div className="studio-panel__heading"><div><span className="studio-eyebrow">NEXT UP</span><h2>继续完善</h2></div><Button type="link" onClick={() => { setPostStatus('draft'); setActiveTab('posts') }}>查看全部 <span>→</span></Button></div>
+                {sortedDrafts.length ? <div className="studio-task-list">{sortedDrafts.slice(0, 5).map((post) => <button className="studio-task" key={post.id} onClick={() => setPostDrawer(post)}><span className="studio-task__marker"><FileTextOutlined /></span><span className="studio-task__copy"><strong>{post.title || '未命名草稿'}</strong><small>{personaName(post.persona_id)} · {post.updated_at ? dayjs(post.updated_at).format('M月D日更新') : '尚未编辑'}</small></span><span className={post.taboo_hits.length ? 'studio-task__status is-warning' : 'studio-task__status'}>{post.taboo_hits.length ? `检查 ${post.taboo_hits.length} 项` : '继续编辑'} <b>→</b></span></button>)}</div> : <div className="studio-empty"><span>✳</span><strong>你的创作空间已就绪</strong><small>创建一篇草稿，开始把想法变成内容。</small><Button type="primary" onClick={createDraft}>新建第一篇</Button></div>}
+              </section>
+
+              <section className="studio-panel studio-panel--topics">
+                <div className="studio-panel__heading"><div><span className="studio-eyebrow">IDEA QUEUE</span><h2>待推进选题</h2></div><Button type="link" onClick={() => setActiveTab('plan')}>规划中心 <span>→</span></Button></div>
+                {upcomingTopics.length ? <div className="studio-topic-list">{upcomingTopics.slice(0, 4).map((item) => <div className="studio-topic" key={item.id}><div className="studio-topic__date"><b>{dayjs(item.planned_date).format('DD')}</b><small>{dayjs(item.planned_date).format('MMM')}</small></div><div className="studio-topic__copy"><strong>{item.topic}</strong><small>{personaName(item.persona_id)}{item.pillar ? ` · ${item.pillar}` : ''}</small></div><Button type="text" icon={<RocketOutlined />} aria-label={`为${item.topic}生成草稿`} onClick={() => openGenerate({ persona_id: item.persona_id, topic: item.topic, pillar: item.pillar || undefined, plan_item_id: item.id })} /></div>)}</div> : <div className="studio-empty studio-empty--compact"><strong>还没有待办选题</strong><small>建立一份轻量计划，为创作准备灵感。</small><Button onClick={() => setActiveTab('plan')}>创建选题计划</Button></div>}
+              </section>
+            </div>
+            <div className="studio-workflow-note"><span><b>01</b> 规划选题</span><i>→</i><span><b>02</b> 打磨文案</span><i>→</i><span><b>03</b> 制作图卡</span><i>→</i><span><b>04</b> 记录发布</span><small>把每一步连起来，而不是多开几个工具。</small></div>
+          </div>
+        )}
+        <div className={`workspace-tabs${activeTab === 'overview' ? ' workspace-tabs--hidden' : ''}`}>
+          <Tabs
+            className="social-hub__tabs"
+            activeKey={activeTab}
+            onChange={setActiveTab}
+            items={[
           {
             key: 'posts',
-            label: `内容工作台 (${posts.length})`,
+            label: `内容库 (${posts.length})`,
             children: (
-              <Card
-                size="small"
-                extra={
-                  <Button
-                    type="primary"
-                    icon={<RocketOutlined />}
-                    onClick={() => {
-                      setGenerateModal(true)
-                      generateForm.resetFields()
-                    }}
-                  >
-                    AI 生成草稿
-                  </Button>
-                }
-              >
+              <Card className="content-library" bordered={false}>
+                <div className="content-library__toolbar">
+                  <div><span className="studio-eyebrow">YOUR CONTENT</span><h2>内容库</h2><p>集中管理草稿、检查文案并整理发布素材。</p></div>
+                  <Space wrap>
+                    <Input className="content-library__search" prefix={<SearchOutlined />} placeholder="搜索标题、正文或标签" value={postSearch} onChange={(event) => setPostSearch(event.target.value)} allowClear />
+                    <Select value={postStatus} onChange={setPostStatus} options={[{ label: '全部状态', value: 'all' }, ...Object.entries(STATUS_TAG).map(([value, item]) => ({ label: item.label, value }))]} />
+                    <Button icon={<PlusOutlined />} onClick={createDraft}>新建草稿</Button>
+                    <Button type="primary" icon={<RocketOutlined />} onClick={() => openGenerate()}>AI 起草</Button>
+                  </Space>
+                </div>
                 <Table
                   rowKey="id"
-                  size="small"
+                  size="middle"
                   loading={loading}
                   columns={postColumns}
-                  dataSource={posts}
-                  pagination={{ pageSize: 20 }}
+                  dataSource={filteredPosts}
+                  pagination={{ pageSize: 12, showSizeChanger: true, showTotal: (total) => `共 ${total} 篇内容` }}
                 />
               </Card>
             ),
@@ -1464,7 +1549,9 @@ const SocialHub: React.FC = () => {
             ),
           },
         ]}
-      />
+          />
+        </div>
+      </main>
 
       {/* 账号编辑弹窗 */}
       <Modal
@@ -1577,52 +1664,33 @@ const SocialHub: React.FC = () => {
 
       {/* 帖子编辑抽屉 */}
       <Drawer
-        title={postDrawer?.id ? `编辑草稿 v${postDrawer.version}` : '新建草稿'}
+        title={<div className="editor-drawer-title"><span className="studio-eyebrow">POST COMPOSER</span><strong>{postDrawer?.id ? `编辑草稿 v${postDrawer.version}` : '新建内容'}</strong><small>{editingPersona?.name || '选择内容人设'} · 小红书标题建议不超过 20 字</small></div>}
         open={postDrawer !== null}
         onClose={() => setPostDrawer(null)}
-        width={720}
-        extra={
-          <Button type="primary" onClick={savePost}>
-            保存
-          </Button>
-        }
+        width={1180}
+        className="post-editor-drawer"
+        extra={<Space>{liveTabooHits.length > 0 && <Tag color="red">红线词 {liveTabooHits.length}</Tag>}<Button type="primary" icon={<CheckOutlined />} onClick={savePost}>保存草稿</Button></Space>}
       >
         {postDrawer && (
-          <Space direction="vertical" style={{ width: '100%' }} size={12}>
-            {postDrawer.taboo_hits && postDrawer.taboo_hits.length > 0 && (
-              <Alert
-                type="error"
-                showIcon
-                message={`命中红线词: ${postDrawer.taboo_hits.join('、')}`}
-                description="保存后会重新检测；命中状态下禁止标记为已发布"
-              />
-            )}
-            <Input
-              placeholder="标题（小红书 ≤20 字）"
-              value={postDrawer.title}
-              onChange={(e) => setPostDrawer({ ...postDrawer, title: e.target.value })}
-              count={{ show: true, max: 20 }}
-            />
-            <TextArea
-              placeholder="正文"
-              value={postDrawer.body}
-              onChange={(e) => setPostDrawer({ ...postDrawer, body: e.target.value })}
-              rows={16}
-            />
-            <Select
-              mode="tags"
-              placeholder="标签（回车添加）"
-              value={postDrawer.tags}
-              onChange={(tags) => setPostDrawer({ ...postDrawer, tags })}
-              open={false}
-              suffixIcon={null}
-            />
-            <Input
-              placeholder="封面建议（可选）"
-              value={postDrawer.cover_note || ''}
-              onChange={(e) => setPostDrawer({ ...postDrawer, cover_note: e.target.value })}
-            />
-          </Space>
+          <div className="editor-layout">
+            <section className="editor-fields">
+              {liveTabooHits.length > 0 && <Alert type="error" showIcon message={`检测到可能的红线词：${liveTabooHits.join('、')}`} description="请调整文案后再保存；发布前仍会由服务端执行最终校验。" />}
+              <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={(persona_id) => setPostDrawer({ ...postDrawer, persona_id })} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>
+              <div className="editor-field"><label>标题 <span>小红书建议 20 字以内</span></label><Input size="large" placeholder="写一个让人想点开的标题" value={postDrawer.title} onChange={(event) => setPostDrawer({ ...postDrawer, title: event.target.value })} maxLength={20} showCount /></div>
+              <div className="editor-field"><label>正文 <span>{(postDrawer.body || '').length} 字</span></label><TextArea className="editor-body-input" placeholder="写下你的内容。空行可以分段，让阅读更轻松。" value={postDrawer.body} onChange={(event) => setPostDrawer({ ...postDrawer, body: event.target.value })} rows={16} /></div>
+              <div className="editor-field"><label>话题标签</label><Select mode="tags" placeholder="输入后回车添加标签" value={postDrawer.tags || []} onChange={(tags) => setPostDrawer({ ...postDrawer, tags })} open={false} suffixIcon={null} /></div>
+              <div className="editor-field"><label>封面创意 <span>选填</span></label><Input placeholder="为后续图卡设计留下一句视觉提示" value={postDrawer.cover_note || ''} onChange={(event) => setPostDrawer({ ...postDrawer, cover_note: event.target.value })} /></div>
+            </section>
+            <aside className="editor-preview-column">
+              <div className="editor-preview-heading"><div><span className="studio-eyebrow">LIVE PREVIEW</span><h3>阅读预览</h3></div><span className={liveTabooHits.length ? 'editor-check is-warning' : 'editor-check'}><i />{liveTabooHits.length ? '需检查' : '文案检查通过'}</span></div>
+              <div className="editor-phone">
+                <div className="editor-phone__top"><span className="editor-phone__avatar">{editingPersona?.name?.slice(0, 1) || 'S'}</span><strong>{editingPersona?.name || '你的账号'}</strong><span>关注</span></div>
+                <div className="editor-phone__content"><h3>{postDrawer.title || '内容标题预览'}</h3><p>{postDrawer.body || '写下正文后，你的内容预览会显示在这里。试着用清晰的段落结构，让读者更容易读下去。'}</p>{postDrawer.cover_note && <div className="editor-cover-note"><PictureOutlined /> 封面灵感：{postDrawer.cover_note}</div>}{(postDrawer.tags || []).length > 0 && <div className="editor-phone__tags">{postDrawer.tags?.map((tag) => <span key={tag}>#{tag}</span>)}</div>}</div>
+                <div className="editor-phone__footer"><span>♡　评论　↗</span><small>发布前请在平台核对最终效果</small></div>
+              </div>
+              <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div><PictureOutlined /> 可继续制作配套图卡</div></div>
+            </aside>
+          </div>
         )}
       </Drawer>
 
