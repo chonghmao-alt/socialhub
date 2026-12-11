@@ -13,5 +13,13 @@ services:
       - ../data:/srv/data
     ports:
       - '127.0.0.1:8800:8800'
+    networks:
+      - default
+      - quanterm-network
+
+# 接入 quanterm-network 使外层 quanterm-nginx 能解析 socialhub 主机名（反代 /social 与 /api/social）
+networks:
+  quanterm-network:
+    external: true
     # 数据库与 quanterm postgres 同网时用外部网络直连：
     # DATABASE_URL=postgresql+psycopg2://admin:***@postgres:5432/quanterm
