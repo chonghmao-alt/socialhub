@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+###############################################################################
+# sh-update — SocialHub 一键发版命令（对标 qt-update / hm-update）
+#
+# 用法:
+#   ./sh-update            # 构建 + 部署到境内服务器 + 健康检查
+#   ./sh-update --check    # 只本地构建，不部署
+#
+# 目标: ubuntu@43.139.173.157（境内，UAT/验证机，不碰 HK 生产）
+# 流程: npm build → rsync ~/socialhub/ → docker compose up -d --build → /api/health
+###############################################################################
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+case "${1:-}" in
+  --check)
+    exec bash "$DIR/deploy/deploy_uat.sh" --build-only
+    ;;
+  ''|--deploy)
+    exec bash "$DIR/deploy/deploy_uat.sh"
+    ;;
+  *)
+    echo "用法: $0 [--check|--deploy]"
+    exit 1
+    ;;
+esac
