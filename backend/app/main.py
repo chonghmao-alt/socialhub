@@ -8,9 +8,11 @@
 
 import logging
 import os
+import pathlib
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from .database import Base, engine
 from .models import *  # noqa: F401,F403 - 确保模型注册到 Base.metadata
@@ -34,6 +36,12 @@ app.add_middleware(
 )
 
 app.include_router(router)
+
+# 前端静态托管（/social/* → frontend/dist，SPA 单页无路由，html=True 即可）
+# 容器内路径 /srv/frontend/dist；本地开发 backend/../frontend/dist 同样成立
+_DIST = pathlib.Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
+if _DIST.is_dir():
+    app.mount('/social', StaticFiles(directory=str(_DIST), html=True), name='frontend')
 
 
 @app.on_event('startup')
