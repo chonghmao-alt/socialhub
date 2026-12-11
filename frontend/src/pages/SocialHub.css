@@ -1,0 +1,394 @@
+.social-hub {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 18px 20px 16px;
+  overflow: hidden;
+  color: rgb(255 255 255 / 88%);
+}
+
+.social-hub__header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.social-hub__heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.social-hub__brand-icon,
+.social-hub__account-gate-icon,
+.social-hub__empty-detail-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid rgb(24 144 255 / 25%);
+  border-radius: 12px;
+  background: rgb(24 144 255 / 12%);
+  color: #69b1ff;
+  font-size: 19px;
+}
+
+.social-hub__title.ant-typography {
+  margin: 0 0 2px;
+  color: rgb(255 255 255 / 92%);
+}
+
+.social-hub__overview {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.social-hub__overview-item {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 9px 13px;
+  border: 1px solid #30343b;
+  border-radius: 8px;
+  background: #2d2d2d;
+}
+
+.social-hub__overview-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: rgb(255 255 255 / 58%);
+  font-size: 12px;
+}
+
+.social-hub__overview-item strong {
+  color: rgb(255 255 255 / 92%);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.social-hub__tabs {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.social-hub__tabs > .ant-tabs-nav {
+  flex: 0 0 auto;
+  margin-bottom: 12px;
+}
+
+.social-hub__tabs > .ant-tabs-content-holder {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.social-hub__tabs .ant-tabs-content,
+.social-hub__tabs .ant-tabs-tabpane {
+  height: 100%;
+  min-height: 100%;
+}
+
+.social-hub__tabs .ant-tabs-tabpane {
+  overflow: auto;
+}
+
+.social-hub__plan-layout {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  min-height: 0;
+  height: 100%;
+}
+
+.social-hub__plan-sidebar {
+  display: flex;
+  flex: 0 0 320px;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.social-hub__account-card,
+.social-hub__group-card,
+.social-hub__plan-detail {
+  border-color: #34383f;
+  background: #2d2d2d;
+}
+
+.social-hub__account-card .ant-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.social-hub__account-switcher {
+  width: 160px;
+}
+
+.social-hub__account-platform {
+  display: block;
+  margin-top: -5px;
+  font-size: 12px;
+}
+
+.social-hub__sidebar-actions {
+  width: 100%;
+}
+
+.social-hub__group-card {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 160px;
+}
+
+.social-hub__group-card > .ant-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.social-hub__group-count.ant-tag {
+  margin-inline: 8px 0;
+  color: rgb(255 255 255 / 70%);
+}
+
+.social-hub__group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.social-hub__plan-card.ant-card {
+  border-color: #353a42;
+  background: #25292f;
+  transition: border-color .16s ease, background-color .16s ease;
+}
+
+.social-hub__plan-card.ant-card:hover {
+  border-color: rgb(24 144 255 / 65%);
+  background: #282e36;
+}
+
+.social-hub__plan-card--active.ant-card {
+  border-color: #1677ff;
+  background: rgb(22 119 255 / 10%);
+  box-shadow: inset 2px 0 #1677ff;
+}
+
+.social-hub__plan-card .ant-card-body {
+  padding: 11px 12px 8px;
+}
+
+.social-hub__plan-card-heading,
+.social-hub__plan-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.social-hub__plan-card-heading .ant-typography {
+  min-width: 0;
+}
+
+.social-hub__plan-card-heading .ant-tag {
+  flex: 0 0 auto;
+  margin-inline-end: 0;
+}
+
+.social-hub__plan-card-dates {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+}
+
+.social-hub__plan-progress.ant-progress {
+  margin: 5px 0 2px;
+}
+
+.social-hub__plan-card-footer {
+  font-size: 11px;
+}
+
+.social-hub__plan-card-footer .ant-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.social-hub__plan-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.social-hub__plan-detail > .ant-card-body {
+  min-width: 0;
+}
+
+.social-hub__plan-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.social-hub__summary-chip {
+  padding: 5px 10px;
+  border: 1px solid #34383f;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 2.5%);
+  color: rgb(255 255 255 / 60%);
+  font-size: 12px;
+}
+
+.social-hub__summary-chip strong {
+  margin-right: 3px;
+  color: rgb(255 255 255 / 90%);
+  font-size: 13px;
+}
+
+.social-hub__empty-groups,
+.social-hub__empty-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 26px 12px;
+  text-align: center;
+}
+
+.social-hub__empty-groups > .anticon {
+  color: #69727e;
+  font-size: 22px;
+}
+
+.social-hub__empty-detail {
+  min-height: 260px;
+}
+
+.social-hub__empty-detail-icon {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  color: #8c959f;
+  border-color: #383e46;
+  background: #292e35;
+}
+
+.social-hub__account-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(100%, 480px);
+  margin: 40px auto 0;
+  border-color: #34383f;
+  background: #2d2d2d;
+}
+
+.social-hub__account-gate .ant-card-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px;
+}
+
+.social-hub__account-gate .ant-typography {
+  margin: 0;
+}
+
+.social-hub__account-gate .ant-select {
+  width: 100%;
+}
+
+@media (width <= 1100px) {
+  .social-hub__plan-sidebar {
+    flex-basis: 280px;
+  }
+}
+
+@media (width <= 800px) {
+  .social-hub {
+    padding: 12px;
+  }
+
+  .social-hub__overview {
+    gap: 6px;
+  }
+
+  .social-hub__overview-item {
+    align-items: flex-start;
+    flex-direction: column-reverse;
+    gap: 5px;
+    padding: 8px;
+  }
+
+  .social-hub__overview-label {
+    font-size: 11px;
+  }
+
+  .social-hub__overview-item strong {
+    font-size: 16px;
+  }
+
+  .social-hub__plan-layout {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .social-hub__plan-sidebar {
+    flex-basis: auto;
+    width: 100%;
+  }
+
+  .social-hub__group-card {
+    flex: 0 0 auto;
+  }
+
+  .social-hub__group-card > .ant-card-body {
+    max-height: 280px;
+  }
+
+  .social-hub__plan-detail {
+    width: 100%;
+  }
+}
+
+@media (width <= 560px) {
+  .social-hub__header {
+    align-items: flex-start;
+  }
+
+  .social-hub__heading .ant-typography-secondary {
+    display: block;
+    max-width: 250px;
+  }
+
+  .social-hub__brand-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    font-size: 16px;
+  }
+
+  .social-hub__account-switcher {
+    width: 130px;
+  }
+}

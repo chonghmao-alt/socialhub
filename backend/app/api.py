@@ -1,0 +1,953 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""社交分享模块（Social Hub）API
+
+P0 原型范围:
+1. 平台/账号/人设 CRUD（人设一等公民: 语言/语气 prompt/红线词/内容支柱）
+2. 帖子草稿 CRUD + 状态机 (draft -> scheduled -> published -> archived)
+3. AI 内容生成: OpenAI 兼容接口（SOCIAL_LLM_* 环境变量），未配置时回退模板生成
+4. 小红书人工发布闭环: 一键复制内容由前端完成，此模块负责「标记已发 + 回填链接」
+5. 选题规划: 按人设内容支柱配比轮换生成周选题（规则版，后续接 LLM）
+"""
+
+import json
+import logging
+import os
+from datetime import date, datetime, timedelta
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from .database import get_db
+from .models import (
+    SocialAccount,
+    SocialContentPlan,
+    SocialPersona,
+    SocialPlanItem,
+    SocialPlatform,
+    SocialPost,
+    SocialPublishRecord,
+)
+from .auth import require_admin
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/social", tags=["社交分享"])
+
+# ----------------------------------------------------------------------
+# 内置常量
+# ----------------------------------------------------------------------
+
+DEFAULT_PLATFORMS = [
+    {
+        'code': 'xhs',
+        'name': '小红书',
+        'publish_mode': 'manual',
+        'publish_constraints': {
+            'title_max_len': 20,
+            'cover_required': True,
+            'note': '无官方发帖 API，人工复制发布，回填链接',
+        },
+    },
+    {
+        'code': 'reddit',
+        'name': 'Reddit',
+        'publish_mode': 'api',
+        'publish_constraints': {
+            'format': 'markdown',
+            'self_promotion_ratio': 0.1,
+            'note': '官方 PRAW API，注意 subreddit 自封禁规则',
+        },
+    },
+]
+
+DEFAULT_TABOO_ZH = ['稳赚', '保底', '躺赚', '包赚', '必赚', '稳赚不赔', '保本保息', '跟买', '带你飞', '荐股']
+DEFAULT_TABOO_EN = ['guaranteed', 'risk-free', 'sure thing', 'get rich', 'insider', 'free money']
+
+DISCLAIMER_ZH = '⚠️ 仅为个人交易记录，不构成投资建议。期权风险极高，可能导致全部本金损失。'
+DISCLAIMER_EN = 'Not financial advice. Options trading involves substantial risk of loss.'
+
+
+def _seed_platforms(db: Session) -> None:
+    """首次使用时播种平台字典"""
+    for item in DEFAULT_PLATFORMS:
+        exists = db.query(SocialPlatform).filter_by(code=item['code']).first()
+        if not exists:
+            db.add(SocialPlatform(
+                code=item['code'],
+                name=item['name'],
+                publish_mode=item['publish_mode'],
+                publish_constraints=json.dumps(item['publish_constraints'], ensure_ascii=False),
+            ))
+    db.commit()
+
+
+def _check_taboo(persona: SocialPersona, *texts: str) -> List[str]:
+    """红线词检测，返回命中词列表"""
+    words = []
+    if persona.taboo_words:
+        try:
+            words = json.loads(persona.taboo_words)
+        except (TypeError, ValueError):
+            words = []
+    joined = '\n'.join(t for t in texts if t)
+    return [w for w in words if w and w in joined]
+
+
+# ----------------------------------------------------------------------
+# Pydantic 入参
+# ----------------------------------------------------------------------
+
+class AccountIn(BaseModel):
+    platform_id: int
+    nickname: str = Field(..., max_length=120)
+    status: str = 'active'
+    notes: Optional[str] = None
+
+
+class PersonaIn(BaseModel):
+    account_id: int
+    name: str = Field(..., max_length=120)
+    positioning: Optional[str] = None
+    language: str = 'zh'
+    tone_prompt: Optional[str] = None
+    taboo_words: List[str] = []
+    disclaimer: Optional[str] = None
+    content_pillars: List[dict] = []
+    bio: Optional[str] = None
+
+
+class PostIn(BaseModel):
+    persona_id: int
+    plan_item_id: Optional[int] = None
+    title: str = ''
+    body: str = ''
+    tags: List[str] = []
+    cover_note: Optional[str] = None
+    pillar: Optional[str] = None
+    status: Optional[str] = None
+    scheduled_at: Optional[datetime] = None
+
+
+class GenerateIn(BaseModel):
+    persona_id: int
+    topic: str = Field(..., description='选题')
+    pillar: Optional[str] = None
+    plan_item_id: Optional[int] = None
+
+
+class PublishIn(BaseModel):
+    platform_id: Optional[int] = None
+    platform_url: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class MetricsIn(BaseModel):
+    metrics: dict = {}
+
+
+class PlanItemIn(BaseModel):
+    persona_id: int
+    topic: str
+    pillar: Optional[str] = None
+    planned_date: date
+    plan_id: Optional[int] = None
+
+
+class PlanItemPatchIn(BaseModel):
+    topic: Optional[str] = None
+    pillar: Optional[str] = None
+    planned_date: Optional[date] = None
+    status: Optional[str] = None
+
+
+class ContentPlanIn(BaseModel):
+    persona_id: int
+    name: str = Field(..., max_length=120)
+    period_start: date
+    period_end: date
+    status: str = 'active'
+    notes: Optional[str] = None
+
+
+class ContentPlanPatchIn(BaseModel):
+    name: Optional[str] = None
+    period_start: Optional[date] = None
+    period_end: Optional[date] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class BatchIdsIn(BaseModel):
+    ids: List[int]
+
+
+class BatchStatusIn(BaseModel):
+    ids: List[int]
+    status: str
+
+
+# ----------------------------------------------------------------------
+# 平台
+# ----------------------------------------------------------------------
+
+@router.get("/platforms")
+async def list_platforms(db: Session = Depends(get_db)):
+    """平台列表（首次调用自动播种 xhs/reddit）"""
+    _seed_platforms(db)
+    rows = db.query(SocialPlatform).order_by(SocialPlatform.id).all()
+    return {'success': True, 'data': [r.to_dict() for r in rows]}
+
+
+# ----------------------------------------------------------------------
+# 账号
+# ----------------------------------------------------------------------
+
+@router.get("/accounts")
+async def list_accounts(db: Session = Depends(get_db)):
+    rows = db.query(SocialAccount).order_by(SocialAccount.id.desc()).all()
+    return {'success': True, 'data': [r.to_dict() for r in rows]}
+
+
+@router.post("/accounts", dependencies=[Depends(require_admin)])
+async def create_account(payload: AccountIn, db: Session = Depends(get_db)):
+    if not db.query(SocialPlatform).get(payload.platform_id):
+        raise HTTPException(404, '平台不存在')
+    acc = SocialAccount(**payload.model_dump())
+    db.add(acc)
+    db.commit()
+    db.refresh(acc)
+    return {'success': True, 'data': acc.to_dict()}
+
+
+@router.patch("/accounts/{account_id}", dependencies=[Depends(require_admin)])
+async def update_account(account_id: int, payload: AccountIn, db: Session = Depends(get_db)):
+    acc = db.query(SocialAccount).get(account_id)
+    if not acc:
+        raise HTTPException(404, '账号不存在')
+    for k, v in payload.model_dump().items():
+        setattr(acc, k, v)
+    db.commit()
+    return {'success': True, 'data': acc.to_dict()}
+
+
+@router.delete("/accounts/{account_id}", dependencies=[Depends(require_admin)])
+async def delete_account(account_id: int, db: Session = Depends(get_db)):
+    acc = db.query(SocialAccount).get(account_id)
+    if not acc:
+        raise HTTPException(404, '账号不存在')
+    if db.query(SocialPersona).filter_by(account_id=account_id).count() > 0:
+        raise HTTPException(400, '该账号下存在人设，请先删除人设')
+    db.delete(acc)
+    db.commit()
+    return {'success': True}
+
+
+# ----------------------------------------------------------------------
+# 人设
+# ----------------------------------------------------------------------
+
+def _dump_persona(payload: PersonaIn) -> dict:
+    data = payload.model_dump()
+    data['taboo_words'] = json.dumps(payload.taboo_words, ensure_ascii=False)
+    data['content_pillars'] = json.dumps(payload.content_pillars, ensure_ascii=False)
+    return data
+
+
+@router.get("/personas")
+async def list_personas(db: Session = Depends(get_db)):
+    rows = db.query(SocialPersona).order_by(SocialPersona.id.desc()).all()
+    return {'success': True, 'data': [r.to_dict() for r in rows]}
+
+
+@router.post("/personas", dependencies=[Depends(require_admin)])
+async def create_persona(payload: PersonaIn, db: Session = Depends(get_db)):
+    if not db.query(SocialAccount).get(payload.account_id):
+        raise HTTPException(404, '账号不存在')
+    persona = SocialPersona(**_dump_persona(payload))
+    db.add(persona)
+    db.commit()
+    db.refresh(persona)
+    return {'success': True, 'data': persona.to_dict()}
+
+
+@router.patch("/personas/{persona_id}", dependencies=[Depends(require_admin)])
+async def update_persona(persona_id: int, payload: PersonaIn, db: Session = Depends(get_db)):
+    persona = db.query(SocialPersona).get(persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+    for k, v in _dump_persona(payload).items():
+        setattr(persona, k, v)
+    db.commit()
+    return {'success': True, 'data': persona.to_dict()}
+
+
+@router.delete("/personas/{persona_id}", dependencies=[Depends(require_admin)])
+async def delete_persona(persona_id: int, db: Session = Depends(get_db)):
+    persona = db.query(SocialPersona).get(persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+    db.delete(persona)
+    db.commit()
+    return {'success': True}
+
+
+@router.post("/personas/seed-templates", dependencies=[Depends(require_admin)])
+async def seed_persona_templates(db: Session = Depends(get_db)):
+    """播种预置人设模板：小红书「灯下码农札记」+ Reddit「Wheel Income Log」"""
+    _seed_platforms(db)
+    created = []
+
+    xhs = db.query(SocialPlatform).filter_by(code='xhs').first()
+    reddit = db.query(SocialPlatform).filter_by(code='reddit').first()
+
+    def _ensure(platform, nickname, persona_data):
+        acc = db.query(SocialAccount).filter_by(
+            platform_id=platform.id, nickname=nickname,
+        ).first()
+        if not acc:
+            acc = SocialAccount(platform_id=platform.id, nickname=nickname)
+            db.add(acc)
+            db.flush()
+        if db.query(SocialPersona).filter_by(account_id=acc.id).count() == 0:
+            persona = SocialPersona(account_id=acc.id, **persona_data)
+            db.add(persona)
+            created.append(persona_data['name'])
+
+    _ensure(xhs, '灯下码农札记', {
+        'name': '灯下码农札记',
+        'positioning': '写了二十年代码的 40+ 工程师，用真实交易记录期权卖方策略的权利金、被行权与回撤，攒工资之外通往半 FIRE 的第二现金流',
+        'language': 'zh',
+        'tone_prompt': (
+            '工程师视角，讲逻辑讲数据，不喊单；口语化记账风，像和朋友聊天；'
+            '克制使用 emoji；多用「收租」「权利金」「被行权」等具象说法；'
+            '亏损要写得比盈利更认真；绝不炫耀，绝不给他人操作建议；'
+            '沉稳不焦虑不鸡血，接受慢慢变富'
+        ),
+        'taboo_words': json.dumps(
+            DEFAULT_TABOO_ZH + ['躺平', '带单', '卖课'], ensure_ascii=False,
+        ),
+        'disclaimer': DISCLAIMER_ZH,
+        'content_pillars': json.dumps([
+            {'name': '月度现金流账单', 'ratio': 30},
+            {'name': '真实交易复盘', 'ratio': 30},
+            {'name': '亏损、行权与风险', 'ratio': 20},
+            {'name': '40+第二收入规划', 'ratio': 20},
+        ], ensure_ascii=False),
+        'bio': (
+            '码农二十年\n'
+            'Founder of OptionsOnSpot\n'
+            '前海外金融机构 × 大厂工程师\n'
+            '白天写代码，闲时做投资，FIRE努力中'
+        ),
+    })
+
+    _ensure(reddit, 'wheel_income_log (sample)', {
+        'name': 'Wheel Income Log',
+        'positioning': 'A developer running the Wheel strategy as a side income, sharing real trades',
+        'language': 'en',
+        'tone_prompt': (
+            'Data-driven, matter-of-fact tone; show real numbers including losses; '
+            'no hype, no trade calls; suitable for r/thetagang weekly threads'
+        ),
+        'taboo_words': json.dumps(DEFAULT_TABOO_EN, ensure_ascii=False),
+        'disclaimer': DISCLAIMER_EN,
+        'content_pillars': json.dumps([
+            {'name': 'Monthly income report', 'ratio': 40},
+            {'name': 'Trade review', 'ratio': 30},
+            {'name': 'Wheel mechanics notes', 'ratio': 30},
+        ], ensure_ascii=False),
+        'bio': 'Developer selling options premium as a side hustle. Real trades, real numbers.',
+    })
+
+    db.commit()
+    return {'success': True, 'data': {'created': created}}
+
+
+# ----------------------------------------------------------------------
+# 帖子
+# ----------------------------------------------------------------------
+
+@router.get("/posts")
+async def list_posts(
+    persona_id: Optional[int] = None,
+    status: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    q = db.query(SocialPost)
+    if persona_id:
+        q = q.filter_by(persona_id=persona_id)
+    if status:
+        q = q.filter_by(status=status)
+    rows = q.order_by(SocialPost.updated_at.desc()).limit(200).all()
+    return {'success': True, 'data': [r.to_dict() for r in rows]}
+
+
+@router.post("/posts", dependencies=[Depends(require_admin)])
+async def create_post(payload: PostIn, db: Session = Depends(get_db)):
+    persona = db.query(SocialPersona).get(payload.persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+    data = payload.model_dump(exclude={'tags'})
+    data['tags'] = json.dumps(payload.tags, ensure_ascii=False)
+    post = SocialPost(**data)
+    post.taboo_hits = json.dumps(
+        _check_taboo(persona, post.title, post.body), ensure_ascii=False,
+    )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
+    return {'success': True, 'data': post.to_dict()}
+
+
+@router.patch("/posts/{post_id}", dependencies=[Depends(require_admin)])
+async def update_post(post_id: int, payload: PostIn, db: Session = Depends(get_db)):
+    post = db.query(SocialPost).get(post_id)
+    if not post:
+        raise HTTPException(404, '帖子不存在')
+    persona = db.query(SocialPersona).get(payload.persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+    data = payload.model_dump(exclude={'tags'})
+    data['tags'] = json.dumps(payload.tags, ensure_ascii=False)
+    for k, v in data.items():
+        if v is not None:
+            setattr(post, k, v)
+    post.version = (post.version or 1) + 1
+    post.taboo_hits = json.dumps(
+        _check_taboo(persona, post.title, post.body), ensure_ascii=False,
+    )
+    db.commit()
+    return {'success': True, 'data': post.to_dict()}
+
+
+@router.delete("/posts/{post_id}", dependencies=[Depends(require_admin)])
+async def delete_post(post_id: int, db: Session = Depends(get_db)):
+    post = db.query(SocialPost).get(post_id)
+    if not post:
+        raise HTTPException(404, '帖子不存在')
+    db.query(SocialPublishRecord).filter_by(post_id=post_id).delete()
+    db.delete(post)
+    db.commit()
+    return {'success': True}
+
+
+@router.post("/posts/check-taboo", dependencies=[Depends(require_admin)])
+async def check_taboo(payload: PostIn, db: Session = Depends(get_db)):
+    """保存前红线词预检"""
+    persona = db.query(SocialPersona).get(payload.persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+    hits = _check_taboo(persona, payload.title, payload.body)
+    return {'success': True, 'data': {'hits': hits, 'passed': len(hits) == 0}}
+
+
+# ----------------------------------------------------------------------
+# AI 内容生成
+# ----------------------------------------------------------------------
+
+def _build_generate_prompt(persona: SocialPersona, topic: str, pillar: Optional[str]) -> list:
+    """拼装人设化 prompt"""
+    pillars = []
+    if persona.content_pillars:
+        try:
+            pillars = json.loads(persona.content_pillars)
+        except (TypeError, ValueError):
+            pillars = []
+    lang_name = '简体中文' if persona.language == 'zh' else 'English'
+    platform_hint = (
+        '小红书图文笔记（标题不超过20字，正文口语化分段，结尾给3-6个话题标签）'
+        if persona.language == 'zh'
+        else 'A Reddit post in Markdown (concise title, structured body, suitable for r/thetagang)'
+    )
+    system = (
+        f'You are ghostwriting for a social media persona.\n'
+        f'Persona: {persona.name}\n'
+        f'Positioning: {persona.positioning or ""}\n'
+        f'Language: {lang_name}\n'
+        f'Tone: {persona.tone_prompt or ""}\n'
+        f'Content pillars: {json.dumps(pillars, ensure_ascii=False)}\n'
+        f'Hard rules: never promise returns, never recommend specific trades, '
+        f'avoid these words: {persona.taboo_words or "[]"}\n'
+        f'Output format: first line is the title (prefix "TITLE: "), '
+        f'then the body, then a line of tags (prefix "TAGS: "). '
+        f'Do NOT append any disclaimer, it will be added automatically.'
+    )
+    user = f'Platform format: {platform_hint}\nTopic: {topic}\nPillar: {pillar or "auto"}'
+    return [
+        {'role': 'system', 'content': system},
+        {'role': 'user', 'content': user},
+    ]
+
+
+def _parse_llm_output(text: str) -> dict:
+    """解析 LLM 输出的 TITLE/TAGS 结构"""
+    title, tags, body_lines = '', [], []
+    for line in text.splitlines():
+        if line.startswith('TITLE:'):
+            title = line[6:].strip()
+        elif line.startswith('TAGS:'):
+            tags = [t.strip().lstrip('#') for t in line[5:].split() if t.strip()]
+        else:
+            body_lines.append(line)
+    return {'title': title, 'body': '\n'.join(body_lines).strip(), 'tags': tags}
+
+
+async def _call_llm(messages: list) -> Optional[str]:
+    """OpenAI 兼容接口；未配置或失败返回 None 走模板兜底"""
+    api_key = os.getenv('SOCIAL_LLM_API_KEY')
+    if not api_key:
+        return None
+    base = os.getenv('SOCIAL_LLM_BASE_URL', 'https://api.openai.com/v1')
+    model = os.getenv('SOCIAL_LLM_MODEL', 'gpt-4o-mini')
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.post(
+                f'{base}/chat/completions',
+                headers={'Authorization': f'Bearer {api_key}'},
+                json={'model': model, 'messages': messages, 'temperature': 0.7},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data['choices'][0]['message']['content']
+    except Exception as e:  # noqa: BLE001 - 兜底模板，任何 LLM 故障都不阻断
+        logger.warning(f"LLM 生成失败，回退模板: {e}")
+        return None
+
+
+def _template_draft(persona: SocialPersona, topic: str, pillar: Optional[str]) -> dict:
+    """无 LLM 时的模板兜底草稿"""
+    if persona.language == 'zh':
+        title = f'{topic}｜实盘记录'[:20]
+        body = (
+            f'【{pillar or "实盘记录"}】\n\n'
+            f'本期主题：{topic}\n\n'
+            '发生了什么：\n（在这里补充事实经过）\n\n'
+            '我的处理：\n（在这里补充操作与理由）\n\n'
+            '结果与教训：\n（在这里补充数字与反思）\n'
+        )
+        tags = ['期权', '副业', '实盘记录', 'wheel策略']
+    else:
+        title = f'{topic} — real trade log'
+        body = (
+            f'**{pillar or "Trade log"}**\n\n'
+            f'Topic: {topic}\n\n'
+            'What happened:\n\n'
+            'What I did and why:\n\n'
+            'Outcome and lessons:\n'
+        )
+        tags = ['options', 'thetagang', 'wheel']
+    return {'title': title, 'body': body, 'tags': tags}
+
+
+@router.post("/posts/generate", dependencies=[Depends(require_admin)])
+async def generate_post(payload: GenerateIn, db: Session = Depends(get_db)):
+    """AI 生成草稿：人设 prompt + 选题 -> 新帖子（source=ai），自动追加免责声明"""
+    persona = db.query(SocialPersona).get(payload.persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+
+    messages = _build_generate_prompt(persona, payload.topic, payload.pillar)
+    llm_text = await _call_llm(messages)
+    parsed = _parse_llm_output(llm_text) if llm_text else _template_draft(
+        persona, payload.topic, payload.pillar,
+    )
+
+    body = parsed['body']
+    if persona.disclaimer and persona.disclaimer not in body:
+        body = f"{body}\n\n{persona.disclaimer}".strip()
+
+    post = SocialPost(
+        persona_id=persona.id,
+        plan_item_id=payload.plan_item_id,
+        title=parsed['title'] or payload.topic,
+        body=body,
+        tags=json.dumps(parsed['tags'], ensure_ascii=False),
+        pillar=payload.pillar,
+        source='ai' if llm_text else 'data',
+        status=SocialPost.STATUS_DRAFT,
+    )
+    post.taboo_hits = json.dumps(
+        _check_taboo(persona, post.title, post.body), ensure_ascii=False,
+    )
+    db.add(post)
+
+    if payload.plan_item_id:
+        item = db.query(SocialPlanItem).get(payload.plan_item_id)
+        if item:
+            item.status = 'drafted'
+            item.post_id = post.id
+
+    db.commit()
+    db.refresh(post)
+    return {
+        'success': True,
+        'data': post.to_dict(),
+        'meta': {'llm_used': llm_text is not None},
+    }
+
+
+# ----------------------------------------------------------------------
+# 发布闭环（小红书人工模式）
+# ----------------------------------------------------------------------
+
+@router.post("/posts/{post_id}/publish", dependencies=[Depends(require_admin)])
+async def publish_post(post_id: int, payload: PublishIn, db: Session = Depends(get_db)):
+    """创建发布记录。红线词命中时禁止标记已发布。"""
+    post = db.query(SocialPost).get(post_id)
+    if not post:
+        raise HTTPException(404, '帖子不存在')
+    persona = db.query(SocialPersona).get(post.persona_id)
+
+    platform_id = payload.platform_id
+    if not platform_id:
+        account = db.query(SocialAccount).get(persona.account_id)
+        platform_id = account.platform_id if account else None
+    platform = db.query(SocialPlatform).get(platform_id)
+    if not platform:
+        raise HTTPException(404, '平台不存在')
+
+    hits = _check_taboo(persona, post.title, post.body)
+    if hits and payload.platform_url:
+        raise HTTPException(400, f'命中红线词 {hits}，禁止标记为已发布')
+
+    record = SocialPublishRecord(
+        post_id=post.id,
+        platform_id=platform.id,
+        mode=platform.publish_mode,
+        status='published' if payload.platform_url else 'pending',
+        platform_url=payload.platform_url,
+        published_at=datetime.now() if payload.platform_url else None,
+        notes=payload.notes,
+    )
+    db.add(record)
+    if payload.platform_url:
+        post.status = SocialPost.STATUS_PUBLISHED
+    db.commit()
+    db.refresh(record)
+    return {'success': True, 'data': record.to_dict()}
+
+
+@router.get("/publish-records")
+async def list_publish_records(
+    post_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    q = db.query(SocialPublishRecord)
+    if post_id:
+        q = q.filter_by(post_id=post_id)
+    rows = q.order_by(SocialPublishRecord.id.desc()).limit(200).all()
+    return {'success': True, 'data': [r.to_dict() for r in rows]}
+
+
+@router.patch("/publish-records/{record_id}", dependencies=[Depends(require_admin)])
+async def update_publish_record(
+    record_id: int, payload: PublishIn, db: Session = Depends(get_db),
+):
+    """回填平台链接/备注；回填链接后置为已发布"""
+    record = db.query(SocialPublishRecord).get(record_id)
+    if not record:
+        raise HTTPException(404, '发布记录不存在')
+    if payload.platform_url is not None:
+        record.platform_url = payload.platform_url
+        record.status = 'published'
+        record.published_at = datetime.now()
+        post = db.query(SocialPost).get(record.post_id)
+        if post:
+            post.status = SocialPost.STATUS_PUBLISHED
+    if payload.notes is not None:
+        record.notes = payload.notes
+    db.commit()
+    return {'success': True, 'data': record.to_dict()}
+
+
+@router.patch("/publish-records/{record_id}/metrics", dependencies=[Depends(require_admin)])
+async def update_metrics(record_id: int, payload: MetricsIn, db: Session = Depends(get_db)):
+    """回填表现数据（阅读/赞/藏/评）"""
+    record = db.query(SocialPublishRecord).get(record_id)
+    if not record:
+        raise HTTPException(404, '发布记录不存在')
+    record.metrics = json.dumps(payload.metrics, ensure_ascii=False)
+    db.commit()
+    return {'success': True, 'data': record.to_dict()}
+
+
+# ----------------------------------------------------------------------
+# 选题规划（规则版）
+# ----------------------------------------------------------------------
+
+def _dump_content_plan(payload) -> dict:
+    data = payload.model_dump(exclude_none=True)
+    return data
+
+
+def _ensure_no_period_overlap(
+    db: Session,
+    persona_id: int,
+    period_start: date,
+    period_end: date,
+    exclude_plan_id: Optional[int] = None,
+) -> None:
+    """校验同人设下规划周期不重叠"""
+    q = db.query(SocialContentPlan).filter(
+        SocialContentPlan.persona_id == persona_id,
+        SocialContentPlan.period_start <= period_end,
+        SocialContentPlan.period_end >= period_start,
+    )
+    if exclude_plan_id:
+        q = q.filter(SocialContentPlan.id != exclude_plan_id)
+    clash = q.first()
+    if clash:
+        raise HTTPException(
+            400,
+            f'周期与「{clash.name}」（{clash.period_start} ~ {clash.period_end}）重叠，'
+            '请调整周期或直接在该分组内添加选题',
+        )
+
+
+def _find_overlapping_plan(
+    db: Session,
+    persona_id: int,
+    period_start: date,
+    period_end: date,
+) -> Optional[SocialContentPlan]:
+    """查找同人设下与给定周期重叠的规划（供生成时挂靠复用）"""
+    return (
+        db.query(SocialContentPlan)
+        .filter(
+            SocialContentPlan.persona_id == persona_id,
+            SocialContentPlan.period_start <= period_end,
+            SocialContentPlan.period_end >= period_start,
+        )
+        .order_by(SocialContentPlan.period_start.asc())
+        .first()
+    )
+
+
+@router.get("/plans")
+async def list_content_plans(
+    persona_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    """规划分组列表（每条附带选题数统计）"""
+    q = db.query(SocialContentPlan)
+    if persona_id:
+        q = q.filter_by(persona_id=persona_id)
+    rows = q.order_by(SocialContentPlan.period_start.desc()).limit(100).all()
+    data = []
+    for r in rows:
+        item_count = db.query(SocialPlanItem).filter_by(plan_id=r.id).count()
+        done_count = db.query(SocialPlanItem).filter_by(
+            plan_id=r.id, status='done',
+        ).count()
+        d = r.to_dict()
+        d['item_count'] = item_count
+        d['done_count'] = done_count
+        data.append(d)
+    return {'success': True, 'data': data}
+
+
+@router.post("/plans", dependencies=[Depends(require_admin)])
+async def create_content_plan(payload: ContentPlanIn, db: Session = Depends(get_db)):
+    if not db.query(SocialPersona).get(payload.persona_id):
+        raise HTTPException(404, '人设不存在')
+    if payload.period_end < payload.period_start:
+        raise HTTPException(400, '周期结束日期不能早于开始日期')
+    _ensure_no_period_overlap(db, payload.persona_id, payload.period_start, payload.period_end)
+    plan = SocialContentPlan(**_dump_content_plan(payload))
+    db.add(plan)
+    db.commit()
+    db.refresh(plan)
+    d = plan.to_dict()
+    d['item_count'] = 0
+    d['done_count'] = 0
+    return {'success': True, 'data': d}
+
+
+@router.patch("/plans/{plan_id}", dependencies=[Depends(require_admin)])
+async def update_content_plan(
+    plan_id: int, payload: ContentPlanPatchIn, db: Session = Depends(get_db),
+):
+    plan = db.query(SocialContentPlan).get(plan_id)
+    if not plan:
+        raise HTTPException(404, '规划不存在')
+    if payload.status is not None and payload.status not in ('active', 'completed', 'archived'):
+        raise HTTPException(400, '非法状态')
+    for k, v in payload.model_dump(exclude_none=True).items():
+        setattr(plan, k, v)
+    if plan.period_end < plan.period_start:
+        raise HTTPException(400, '周期结束日期不能早于开始日期')
+    _ensure_no_period_overlap(db, plan.persona_id, plan.period_start, plan.period_end, plan.id)
+    db.commit()
+    return {'success': True, 'data': plan.to_dict()}
+
+
+@router.delete("/plans/{plan_id}", dependencies=[Depends(require_admin)])
+async def delete_content_plan(plan_id: int, db: Session = Depends(get_db)):
+    """删除规划分组；组内选题一并删除"""
+    plan = db.query(SocialContentPlan).get(plan_id)
+    if not plan:
+        raise HTTPException(404, '规划不存在')
+    db.query(SocialPlanItem).filter_by(plan_id=plan_id).delete()
+    db.delete(plan)
+    db.commit()
+    return {'success': True}
+
+
+@router.get("/plan-items")
+async def list_plan_items(
+    persona_id: Optional[int] = None,
+    plan_id: Optional[int] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: Session = Depends(get_db),
+):
+    q = db.query(SocialPlanItem)
+    if persona_id:
+        q = q.filter_by(persona_id=persona_id)
+    if plan_id:
+        q = q.filter_by(plan_id=plan_id)
+    if start_date:
+        q = q.filter(SocialPlanItem.planned_date >= start_date)
+    if end_date:
+        q = q.filter(SocialPlanItem.planned_date <= end_date)
+    rows = q.order_by(SocialPlanItem.planned_date.asc()).limit(200).all()
+    return {'success': True, 'data': [r.to_dict() for r in rows]}
+
+
+@router.post("/plan-items", dependencies=[Depends(require_admin)])
+async def create_plan_item(payload: PlanItemIn, db: Session = Depends(get_db)):
+    if not db.query(SocialPersona).get(payload.persona_id):
+        raise HTTPException(404, '人设不存在')
+    if payload.plan_id and not db.query(SocialContentPlan).get(payload.plan_id):
+        raise HTTPException(404, '规划分组不存在')
+    item = SocialPlanItem(**payload.model_dump())
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return {'success': True, 'data': item.to_dict()}
+
+
+@router.patch("/plan-items/batch-status", dependencies=[Depends(require_admin)])
+async def batch_update_status(payload: BatchStatusIn, db: Session = Depends(get_db)):
+    """批量修改选题状态（跳过/完成等）"""
+    if payload.status not in ('planned', 'drafted', 'done', 'skipped'):
+        raise HTTPException(400, '非法状态')
+    updated = (
+        db.query(SocialPlanItem)
+        .filter(SocialPlanItem.id.in_(payload.ids))
+        .update({'status': payload.status}, synchronize_session=False)
+    )
+    db.commit()
+    return {'success': True, 'data': {'updated': updated}}
+
+
+@router.post("/plan-items/batch-delete", dependencies=[Depends(require_admin)])
+async def batch_delete(payload: BatchIdsIn, db: Session = Depends(get_db)):
+    """批量删除选题"""
+    deleted = (
+        db.query(SocialPlanItem)
+        .filter(SocialPlanItem.id.in_(payload.ids))
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {'success': True, 'data': {'deleted': deleted}}
+
+
+@router.patch("/plan-items/{item_id}", dependencies=[Depends(require_admin)])
+async def update_plan_item(item_id: int, payload: PlanItemPatchIn, db: Session = Depends(get_db)):
+    """更新选题：支持改标题/支柱/日期/状态"""
+    item = db.query(SocialPlanItem).get(item_id)
+    if not item:
+        raise HTTPException(404, '选题不存在')
+    if payload.status is not None and payload.status not in ('planned', 'drafted', 'done', 'skipped'):
+        raise HTTPException(400, '非法状态')
+    for k, v in payload.model_dump(exclude_none=True).items():
+        setattr(item, k, v)
+    db.commit()
+    return {'success': True, 'data': item.to_dict()}
+
+
+@router.delete("/plan-items/{item_id}", dependencies=[Depends(require_admin)])
+async def delete_plan_item(item_id: int, db: Session = Depends(get_db)):
+    item = db.query(SocialPlanItem).get(item_id)
+    if not item:
+        raise HTTPException(404, '选题不存在')
+    db.delete(item)
+    db.commit()
+    return {'success': True}
+
+
+@router.post("/personas/{persona_id}/plan/generate", dependencies=[Depends(require_admin)])
+async def generate_weekly_plan(
+    persona_id: int,
+    days: int = 7,
+    plan_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    """按内容支柱配比轮换生成未来 N 天选题，自动挂靠规划分组。
+
+    - 传 plan_id: 选题挂到指定规划
+    - 不传: 自动创建一个覆盖生成周期的规划分组
+    """
+    persona = db.query(SocialPersona).get(persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+
+    try:
+        pillars = json.loads(persona.content_pillars or '[]')
+    except (TypeError, ValueError):
+        pillars = []
+    if not pillars:
+        raise HTTPException(400, '该人设未配置内容支柱')
+
+    today = date.today()
+    start = today + timedelta(days=1)
+    end = today + timedelta(days=days)
+
+    # 挂靠指定规划；未指定时优先复用重叠周期的既有分组，避免产生重叠分组
+    if plan_id:
+        plan = db.query(SocialContentPlan).get(plan_id)
+        if not plan:
+            raise HTTPException(404, '规划分组不存在')
+    else:
+        plan = _find_overlapping_plan(db, persona.id, start, end)
+        if not plan:
+            plan = SocialContentPlan(
+                persona_id=persona.id,
+                name=f"{persona.name} {start.isoformat()}~{end.isoformat()}",
+                period_start=start,
+                period_end=end,
+            )
+            db.add(plan)
+            db.flush()
+
+    # 隔天一更，按支柱轮换
+    slots = max(1, days // 2)
+    created = []
+    for i in range(slots):
+        pillar = pillars[i % len(pillars)]
+        planned = start + timedelta(days=i * 2)
+        if planned > end:
+            break
+        topic = (
+            f"[{pillar['name']}] 待细化选题（{planned.isoformat()}）"
+            if persona.language == 'zh'
+            else f"[{pillar['name']}] topic TBD ({planned.isoformat()})"
+        )
+        item = SocialPlanItem(
+            persona_id=persona.id,
+            plan_id=plan.id,
+            topic=topic,
+            pillar=pillar['name'],
+            planned_date=planned,
+        )
+        db.add(item)
+        created.append(item)
+    db.commit()
+    return {'success': True, 'data': [c.to_dict() for c in created], 'plan': plan.to_dict()}

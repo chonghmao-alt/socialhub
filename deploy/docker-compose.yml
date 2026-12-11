@@ -1,0 +1,14 @@
+services:
+  socialhub:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: socialhub:latest
+    container_name: socialhub
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - '127.0.0.1:8800:8800'
+    # 数据库与 quanterm postgres 同网时用外部网络直连：
+    # DATABASE_URL=postgresql+psycopg2://admin:***@postgres:5432/quanterm
