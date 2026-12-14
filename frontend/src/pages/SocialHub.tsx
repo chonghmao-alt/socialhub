@@ -208,6 +208,8 @@ const SocialHub: React.FC = () => {
   const [planSelectedKeys, setPlanSelectedKeys] = useState<React.Key[]>([])
   const [postSearch, setPostSearch] = useState('')
   const [postStatus, setPostStatus] = useState('all')
+  const [accountSearch, setAccountSearch] = useState('')
+  const [accountPlatform, setAccountPlatform] = useState('all')
   const [loading, setLoading] = useState(false)
 
   // 弹窗状态
@@ -1078,6 +1080,15 @@ const SocialHub: React.FC = () => {
     const matchesQuery = !query || `${post.title} ${post.body} ${post.tags.join(' ')} ${personaName(post.persona_id)}`.toLowerCase().includes(query)
     return matchesQuery && (postStatus === 'all' || post.status === postStatus)
   })
+  const filteredAccounts = accounts.filter((account) => {
+    const persona = personaOf(account.id)
+    const query = accountSearch.trim().toLowerCase()
+    const matchesQuery = !query || `${account.nickname} ${persona?.name || ''} ${persona?.positioning || ''} ${persona?.bio || ''}`.toLowerCase().includes(query)
+    return matchesQuery && (accountPlatform === 'all' || String(account.platform_id) === accountPlatform)
+  })
+  const configuredAccountCount = accounts.filter((account) => Boolean(personaOf(account.id))).length
+  const activeAccountCount = accounts.filter((account) => account.status === 'active').length
+  const accountPillarCount = personas.reduce((total, persona) => total + persona.content_pillars.length, 0)
   const redlineCount = posts.filter((post) => post.taboo_hits.length > 0).length
   const pageTitles: Record<string, string> = {
     overview: '创作总览', posts: '内容库', plan: '选题规划', cards: '图卡工坊', records: '发布记录', accounts: '账号与人设',
@@ -1515,37 +1526,63 @@ const SocialHub: React.FC = () => {
             key: 'accounts',
             label: '账号与人设',
             children: (
-              <Card
-                size="small"
-                title="账号与人设（一行 = 一个账号及其人设）"
-                extra={
-                  <Space>
-                    <Button size="small" onClick={seedTemplates}>
-                      生成预置模板
-                    </Button>
-                    <Button
-                      size="small"
-                      type="primary"
-                      icon={<PlusOutlined />}
-                      onClick={() => {
-                        setAccountModal({})
-                        accountForm.resetFields()
-                      }}
-                    >
-                      新增账号
-                    </Button>
+              <div className="account-hub">
+                <section className="account-hub__intro">
+                  <div>
+                    <span className="studio-eyebrow">CHANNELS & PERSONAS</span>
+                    <h2>账号与人设</h2>
+                    <p>把每个平台的表达方式、内容边界和创作方向，整理成可复用的内容身份。</p>
+                  </div>
+                  <Space wrap>
+                    <Button icon={<CopyOutlined />} onClick={seedTemplates}>使用预置模板</Button>
+                    <Button type="primary" icon={<PlusOutlined />} onClick={() => {
+                      setAccountModal({})
+                      accountForm.resetFields()
+                    }}>新增账号</Button>
                   </Space>
-                }
-              >
-                <Table
-                  rowKey="id"
-                  size="small"
-                  loading={loading}
-                  columns={accountColumns}
-                  dataSource={accounts}
-                  pagination={false}
-                />
-              </Card>
+                </section>
+
+                <section className="account-hub__stats" aria-label="账号概览">
+                  <div className="account-stat"><span className="account-stat__icon account-stat__icon--mint"><UserOutlined /></span><span><small>社交账号</small><strong>{accounts.length}</strong></span><em>已连接渠道</em></div>
+                  <div className="account-stat"><span className="account-stat__icon account-stat__icon--violet"><ShareAltOutlined /></span><span><small>已配置人设</small><strong>{configuredAccountCount}<b> / {accounts.length}</b></strong></span><em>{accounts.length - configuredAccountCount ? `${accounts.length - configuredAccountCount} 个待完善` : '全部就绪'}</em></div>
+                  <div className="account-stat"><span className="account-stat__icon account-stat__icon--amber"><CheckCircleOutlined /></span><span><small>活跃账号</small><strong>{activeAccountCount}</strong></span><em>当前可用于创作</em></div>
+                  <div className="account-stat"><span className="account-stat__icon account-stat__icon--rose"><FileTextOutlined /></span><span><small>内容支柱</small><strong>{accountPillarCount}</strong></span><em>定义创作方向</em></div>
+                </section>
+
+                <section className="account-hub__directory">
+                  <div className="account-hub__toolbar">
+                    <div><h3>你的内容身份</h3><span>{filteredAccounts.length} 个账号 · 每个平台可以拥有独立的人设</span></div>
+                    <Space wrap>
+                      <Input className="account-hub__search" prefix={<SearchOutlined />} placeholder="搜索账号、人设或定位" value={accountSearch} onChange={(event) => setAccountSearch(event.target.value)} allowClear />
+                      <Select value={accountPlatform} onChange={setAccountPlatform} options={[{ label: '全部平台', value: 'all' }, ...platforms.map((platform) => ({ label: platform.name, value: String(platform.id) }))]} />
+                    </Space>
+                  </div>
+                  {loading ? <div className="account-hub__loading">正在加载账号信息…</div> : filteredAccounts.length > 0 ? (
+                    <div className="account-card-grid">
+                      {filteredAccounts.map((account) => {
+                        const persona = personaOf(account.id)
+                        return (
+                          <article className={`account-profile-card${persona ? '' : ' account-profile-card--empty'}`} key={account.id}>
+                            <div className="account-profile-card__top">
+                              <div className="account-profile-card__identity"><span className="account-profile-card__avatar">{(persona?.name || account.nickname || '?').slice(0, 1)}</span><div><strong>{account.nickname}</strong><small>{platformName(account.platform_id)} · {persona?.language === 'en' ? 'English' : '中文'} 内容</small></div></div>
+                              <Tag color={account.status === 'active' ? 'green' : 'default'}>{account.status === 'active' ? '使用中' : '已暂停'}</Tag>
+                            </div>
+                            {persona ? <>
+                              <div className="account-profile-card__persona"><div className="account-profile-card__persona-label"><span>CONTENT PERSONA</span><Button type="text" size="small" icon={<EditOutlined />} aria-label={`编辑${persona.name}`} onClick={() => {
+                                setPersonaModal(persona)
+                                personaForm.setFieldsValue({ ...persona, taboo_words_text: persona.taboo_words.join('，'), pillars_text: persona.content_pillars.map((p) => `${p.name}:${p.ratio}`).join('\\n') })
+                              }} /></div><h3>{persona.name}</h3><p>{persona.positioning || '还没有填写一句话定位'}</p></div>
+                              <div className="account-profile-card__details"><div><span>内容支柱</span><div className="account-profile-card__tags">{persona.content_pillars.length > 0 ? persona.content_pillars.map((pillar) => <Tag key={pillar.name}>{pillar.name} <b>{pillar.ratio}%</b></Tag>) : <em>待添加</em>}</div></div><div><span>红线词</span><strong className={persona.taboo_words.length ? 'is-alert' : ''}>{persona.taboo_words.length ? `${persona.taboo_words.length} 个已设置` : '尚未设置'}</strong></div></div>
+                              <div className="account-profile-card__footer"><Button type="text" icon={<CopyOutlined />} onClick={() => persona.bio && navigator.clipboard.writeText(persona.bio).then(() => message.success('简介已复制')).catch(() => message.error('复制失败'))} disabled={!persona.bio}>复制账号简介</Button><Button type="link" onClick={() => { setPlanPersonaId(persona.id); setActiveTab('plan') }}>进入内容规划 <span>→</span></Button></div>
+                            </> : <div className="account-profile-card__empty"><span className="account-profile-card__empty-icon"><UserOutlined /></span><div><strong>还没有内容人设</strong><p>添加人设后，AI 才能按照这个账号的语气生成内容。</p></div><Button type="primary" ghost icon={<PlusOutlined />} onClick={() => { setPersonaModal({ account_id: account.id }); personaForm.resetFields(); personaForm.setFieldsValue({ account_id: account.id }) }}>配置人设</Button></div>}
+                            <div className="account-profile-card__account-actions"><Button type="text" size="small" icon={<EditOutlined />} onClick={() => { setAccountModal(account); accountForm.setFieldsValue(account) }}>编辑账号</Button><Popconfirm title="确认删除这个账号？" description="关联的人设和内容可能无法继续使用。" onConfirm={() => deleteAccount(account.id)}><Button type="text" size="small" danger icon={<DeleteOutlined />}>删除</Button></Popconfirm></div>
+                          </article>
+                        )
+                      })}
+                    </div>
+                  ) : <div className="account-hub__empty"><span>✳</span><h3>{accounts.length ? '没有匹配的账号' : '还没有社交账号'}</h3><p>{accounts.length ? '试试更换搜索关键词或平台筛选。' : '先添加一个账号，再为它定义清晰的内容身份。'}</p>{accounts.length ? <Button onClick={() => { setAccountSearch(''); setAccountPlatform('all') }}>清除筛选</Button> : <Button type="primary" icon={<PlusOutlined />} onClick={() => { setAccountModal({}); accountForm.resetFields() }}>新增第一个账号</Button>}</div>}
+                </section>
+              </div>
             ),
           },
         ]}
