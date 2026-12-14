@@ -11,12 +11,13 @@ import os
 import pathlib
 
 from fastapi import FastAPI
+from sqlalchemy import inspect, text
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .database import Base, engine
 from .models import *  # noqa: F401,F403 - 确保模型注册到 Base.metadata
-from .api import router
+from .api import MEDIA_DIR, router
 
 logging.basicConfig(level=logging.INFO)
 
@@ -46,8 +47,19 @@ if _DIST.is_dir():
 
 @app.on_event('startup')
 def on_startup() -> None:
-    """建表（幂等）+ 平台字典播种在首次 API 调用时触发"""
+    """建表并为既有帖子表补充笔记类型与媒体字段。"""
     Base.metadata.create_all(bind=engine)
+    columns = {column['name'] for column in inspect(engine).get_columns('social_posts')}
+    with engine.begin() as connection:
+        if 'note_type' not in columns:
+            connection.execute(text(
+                "ALTER TABLE social_posts ADD COLUMN note_type VARCHAR(24) NOT NULL DEFAULT 'image_text'"
+            ))
+        if 'media_assets' not in columns:
+            connection.execute(text(
+                'ALTER TABLE social_posts ADD COLUMN media_assets TEXT'
+            ))
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     if not os.getenv('SOCIAL_AUTH_TOKEN'):
         logging.getLogger(__name__).warning(
             'SOCIAL_AUTH_TOKEN 未配置，运行于无认证开发模式'

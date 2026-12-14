@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 .venv/
 *.db
+backend/media/
+.uat_smoke_*
 
 # Node
 node_modules/

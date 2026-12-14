@@ -136,8 +136,10 @@ class SocialPost(Base):
     persona_id = Column(BIGINT, ForeignKey('social_personas.id'), nullable=False)
     plan_item_id = Column(BIGINT, ForeignKey('social_plan_items.id'), comment='来源选题')
     title = Column(String(255), nullable=False, default='')
+    note_type = Column(String(24), nullable=False, default='image_text', comment='video / image_text / long_text')
     body = Column(Text, nullable=False, default='')
     tags = Column(Text, comment='标签 JSON 数组')
+    media_assets = Column(Text, comment='媒体附件 JSON 数组')
     cover_note = Column(String(500), comment='封面建议')
     pillar = Column(String(64), comment='所属内容支柱')
     source = Column(String(16), nullable=False, default='manual', comment='manual / ai / data')
@@ -154,8 +156,10 @@ class SocialPost(Base):
             'persona_id': self.persona_id,
             'plan_item_id': self.plan_item_id,
             'title': self.title,
+            'note_type': self.note_type or 'image_text',
             'body': self.body,
             'tags': _json_loads(self.tags, []),
+            'media_assets': _json_loads(self.media_assets, []),
             'cover_note': self.cover_note,
             'pillar': self.pillar,
             'source': self.source,

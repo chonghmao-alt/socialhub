@@ -14,10 +14,14 @@ P0 原型范围:
 import json
 import logging
 import os
+import pathlib
+import re
+import uuid
 from datetime import date, datetime, timedelta
-from typing import List, Optional
+from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -36,6 +40,81 @@ from .auth import require_admin
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/social", tags=["社交分享"])
+
+
+def _resolve_media_dir() -> pathlib.Path:
+    configured = os.getenv('SOCIAL_MEDIA_DIR')
+    if configured:
+        return pathlib.Path(configured).expanduser()
+    database_url = os.getenv('DATABASE_URL', 'sqlite:///./socialhub.db')
+    if database_url.startswith('sqlite:///'):
+        database_path = pathlib.Path(database_url.removeprefix('sqlite:///')).expanduser()
+        return database_path.resolve().parent / 'media'
+    return pathlib.Path('/srv/data/media')
+
+
+MEDIA_DIR = _resolve_media_dir()
+IMAGE_MAX_BYTES = 20 * 1024 * 1024
+VIDEO_MAX_BYTES = 300 * 1024 * 1024
+MEDIA_EXTENSIONS = {
+    '.jpg': ('image', 'image/jpeg'),
+    '.jpeg': ('image', 'image/jpeg'),
+    '.png': ('image', 'image/png'),
+    '.webp': ('image', 'image/webp'),
+    '.mp4': ('video', 'video/mp4'),
+    '.mov': ('video', 'video/quicktime'),
+    '.webm': ('video', 'video/webm'),
+}
+
+
+def _media_path(media_id: str) -> Optional[pathlib.Path]:
+    if not re.fullmatch(r'[0-9a-f]{32}', media_id):
+        return None
+    matches = list(MEDIA_DIR.glob(f'{media_id}.*')) if MEDIA_DIR.is_dir() else []
+    return matches[0] if len(matches) == 1 else None
+
+
+def _serialize_media_assets(note_type: str, assets: List['MediaAssetIn']) -> str:
+    media_types = [asset.media_type for asset in assets]
+    if note_type == 'video' and (len(media_types) > 1 or any(kind != 'video' for kind in media_types)):
+        raise HTTPException(400, '视频笔记仅支持一个视频附件')
+    if note_type != 'video' and any(kind != 'image' for kind in media_types):
+        raise HTTPException(400, '图文和长文笔记仅支持图片附件')
+    if len(media_types) > 18:
+        raise HTTPException(400, '图片附件最多 18 张')
+    normalized = []
+    image_bytes = 0
+    for asset in assets:
+        path = _media_path(asset.id)
+        if path is None or path.stat().st_size != asset.size:
+            raise HTTPException(400, f'媒体文件不存在或无效：{asset.name}')
+        expected_type, expected_mime = MEDIA_EXTENSIONS.get(path.suffix.lower(), (None, None))
+        if asset.media_type != expected_type or asset.mime_type != expected_mime:
+            raise HTTPException(400, f'媒体类型与实际文件不匹配：{asset.name}')
+        image_bytes += asset.size if asset.media_type == 'image' else 0
+        normalized.append(asset.model_dump())
+    if image_bytes > 100 * 1024 * 1024:
+        raise HTTPException(400, '笔记图片总大小不能超过 100 MB')
+    return json.dumps(normalized, ensure_ascii=False)
+
+
+def _cleanup_unreferenced_media(db: Session, media_ids: set[str]) -> None:
+    if not media_ids:
+        return
+    referenced = set()
+    for raw_assets in db.query(SocialPost.media_assets).all():
+        try:
+            assets = json.loads(raw_assets[0] or '[]')
+        except (TypeError, ValueError):
+            assets = []
+        for asset in assets:
+            if isinstance(asset, dict) and asset.get('id'):
+                referenced.add(asset['id'])
+    for media_id in media_ids - referenced:
+        path = _media_path(media_id)
+        if path:
+            path.unlink(missing_ok=True)
+
 
 # ----------------------------------------------------------------------
 # 内置常量
@@ -120,12 +199,22 @@ class PersonaIn(BaseModel):
     bio: Optional[str] = None
 
 
+class MediaAssetIn(BaseModel):
+    id: str = Field(..., pattern=r'^[0-9a-f]{32}$')
+    name: str = Field(..., max_length=255)
+    media_type: Literal['image', 'video']
+    mime_type: str = Field(..., max_length=80)
+    size: int = Field(..., ge=0)
+
+
 class PostIn(BaseModel):
     persona_id: int
     plan_item_id: Optional[int] = None
     title: str = ''
+    note_type: Literal['video', 'image_text', 'long_text'] = 'image_text'
     body: str = ''
-    tags: List[str] = []
+    tags: List[str] = Field(default_factory=list)
+    media_assets: List[MediaAssetIn] = Field(default_factory=list)
     cover_note: Optional[str] = None
     pillar: Optional[str] = None
     status: Optional[str] = None
@@ -368,6 +457,84 @@ async def seed_persona_templates(db: Session = Depends(get_db)):
 
 
 # ----------------------------------------------------------------------
+# 笔记媒体
+# ----------------------------------------------------------------------
+
+@router.post('/media', dependencies=[Depends(require_admin)])
+async def upload_media(file: UploadFile = File(...)):
+    """上传单张图片或视频素材，按内容签名和大小限制校验。"""
+    extension = pathlib.Path(file.filename or '').suffix.lower()
+    media_info = MEDIA_EXTENSIONS.get(extension)
+    if not media_info:
+        raise HTTPException(415, '仅支持 JPG、PNG、WebP 图片及 MP4、MOV、WebM 视频')
+    media_type, mime_type = media_info
+    max_bytes = VIDEO_MAX_BYTES if media_type == 'video' else IMAGE_MAX_BYTES
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    media_id = uuid.uuid4().hex
+    destination = MEDIA_DIR / f'{media_id}{extension}'
+    total = 0
+    prefix = bytearray()
+    try:
+        with destination.open('wb') as output:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(413, f'文件过大，单个{("视频" if media_type == "video" else "图片")}上限 {max_bytes // (1024 * 1024)} MB')
+                if len(prefix) < 16:
+                    prefix.extend(chunk[:16 - len(prefix)])
+                output.write(chunk)
+        data = bytes(prefix)
+        valid = (
+            (extension in {'.jpg', '.jpeg'} and data.startswith(b'\xff\xd8\xff'))
+            or (extension == '.png' and data.startswith(b'\x89PNG\r\n\x1a\n'))
+            or (extension == '.webp' and data.startswith(b'RIFF') and data[8:12] == b'WEBP')
+            or (extension in {'.mp4', '.mov'} and data[4:8] == b'ftyp')
+            or (extension == '.webm' and data.startswith(b'\x1a\x45\xdf\xa3'))
+        )
+        if not valid:
+            raise HTTPException(415, '文件内容与扩展名不匹配或文件已损坏')
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+    return {
+        'success': True,
+        'data': {
+            'id': media_id,
+            'name': pathlib.Path(file.filename or 'media').name[:255],
+            'media_type': media_type,
+            'mime_type': mime_type,
+            'size': total,
+        },
+    }
+
+
+@router.get('/media/{media_id}', dependencies=[Depends(require_admin)])
+async def get_media(media_id: str):
+    path = _media_path(media_id)
+    if path is None:
+        raise HTTPException(404, '媒体文件不存在')
+    media_info = MEDIA_EXTENSIONS.get(path.suffix.lower())
+    if not media_info:
+        raise HTTPException(404, '媒体文件类型无效')
+    return FileResponse(path, media_type=media_info[1], headers={'Cache-Control': 'private, max-age=3600'})
+
+
+@router.delete('/media/{media_id}', dependencies=[Depends(require_admin)])
+async def delete_media(media_id: str, db: Session = Depends(get_db)):
+    if not re.fullmatch(r'[0-9a-f]{32}', media_id):
+        raise HTTPException(404, '媒体文件不存在')
+    path = _media_path(media_id)
+    if path is None:
+        return {'success': True}
+    _cleanup_unreferenced_media(db, {media_id})
+    if path.exists():
+        raise HTTPException(409, '媒体已关联到笔记，不能删除')
+    return {'success': True}
+
+
+# ----------------------------------------------------------------------
 # 帖子
 # ----------------------------------------------------------------------
 
@@ -391,8 +558,9 @@ async def create_post(payload: PostIn, db: Session = Depends(get_db)):
     persona = db.query(SocialPersona).get(payload.persona_id)
     if not persona:
         raise HTTPException(404, '人设不存在')
-    data = payload.model_dump(exclude={'tags'})
+    data = payload.model_dump(exclude={'tags', 'media_assets'})
     data['tags'] = json.dumps(payload.tags, ensure_ascii=False)
+    data['media_assets'] = _serialize_media_assets(payload.note_type, payload.media_assets)
     post = SocialPost(**data)
     post.taboo_hits = json.dumps(
         _check_taboo(persona, post.title, post.body), ensure_ascii=False,
@@ -408,11 +576,16 @@ async def update_post(post_id: int, payload: PostIn, db: Session = Depends(get_d
     post = db.query(SocialPost).get(post_id)
     if not post:
         raise HTTPException(404, '帖子不存在')
+    try:
+        previous_media_ids = {asset.get('id') for asset in json.loads(post.media_assets or '[]') if asset.get('id')}
+    except (TypeError, ValueError):
+        previous_media_ids = set()
     persona = db.query(SocialPersona).get(payload.persona_id)
     if not persona:
         raise HTTPException(404, '人设不存在')
-    data = payload.model_dump(exclude={'tags'})
+    data = payload.model_dump(exclude={'tags', 'media_assets'})
     data['tags'] = json.dumps(payload.tags, ensure_ascii=False)
+    data['media_assets'] = _serialize_media_assets(payload.note_type, payload.media_assets)
     for k, v in data.items():
         if v is not None:
             setattr(post, k, v)
@@ -421,6 +594,8 @@ async def update_post(post_id: int, payload: PostIn, db: Session = Depends(get_d
         _check_taboo(persona, post.title, post.body), ensure_ascii=False,
     )
     db.commit()
+    new_media_ids = {asset.id for asset in payload.media_assets}
+    _cleanup_unreferenced_media(db, previous_media_ids - new_media_ids)
     return {'success': True, 'data': post.to_dict()}
 
 
@@ -429,9 +604,14 @@ async def delete_post(post_id: int, db: Session = Depends(get_db)):
     post = db.query(SocialPost).get(post_id)
     if not post:
         raise HTTPException(404, '帖子不存在')
+    try:
+        media_ids = {asset.get('id') for asset in json.loads(post.media_assets or '[]') if asset.get('id')}
+    except (TypeError, ValueError):
+        media_ids = set()
     db.query(SocialPublishRecord).filter_by(post_id=post_id).delete()
     db.delete(post)
     db.commit()
+    _cleanup_unreferenced_media(db, media_ids)
     return {'success': True}
 
 
@@ -611,6 +791,18 @@ async def publish_post(post_id: int, payload: PublishIn, db: Session = Depends(g
     platform = db.query(SocialPlatform).get(platform_id)
     if not platform:
         raise HTTPException(404, '平台不存在')
+
+    if platform.code == 'xhs':
+        try:
+            media_assets = json.loads(post.media_assets or '[]')
+        except (TypeError, ValueError):
+            media_assets = []
+        media_types = {asset.get('media_type') for asset in media_assets if isinstance(asset, dict)}
+        note_type = post.note_type or 'image_text'
+        if note_type == 'video' and 'video' not in media_types:
+            raise HTTPException(400, '视频笔记需要先添加视频素材')
+        if note_type == 'image_text' and 'image' not in media_types:
+            raise HTTPException(400, '图文笔记需要至少添加一张图片')
 
     hits = _check_taboo(persona, post.title, post.body)
     if hits and payload.platform_url:

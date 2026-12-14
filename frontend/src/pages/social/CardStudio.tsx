@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import { toPng } from 'html-to-image'
 import {
   Alert,
@@ -25,23 +25,6 @@ export interface PersonaLite {
   bio: string | null
   disclaimer: string | null
   content_pillars: { name: string; ratio: number }[]
-}
-
-export interface PostLite {
-  id: number
-  persona_id: number
-  title: string
-  body: string
-  tags: string[]
-  status: string
-}
-
-export interface CardSeed {
-  persona_id?: number
-  title: string
-  body: string
-  tags: string[]
-  seq: number
 }
 
 // ==================== 主题 ====================
@@ -258,16 +241,12 @@ const CardView: React.FC<{
 
 interface CardStudioProps {
   personas: PersonaLite[]
-  posts: PostLite[]
-  seed: CardSeed | null
+  value: { persona_id: number; title: string; body: string; tags: string[] }
+  onChange: (value: Partial<CardStudioProps['value']>) => void
 }
 
-const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
-  const [personaId, setPersonaId] = useState<number | undefined>(undefined)
-  const [coverTitle, setCoverTitle] = useState('')
+const CardStudio: React.FC<CardStudioProps> = ({ personas, value, onChange }) => {
   const [coverSub, setCoverSub] = useState('')
-  const [body, setBody] = useState('')
-  const [tagsText, setTagsText] = useState('')
   const [brand, setBrand] = useState('Founder of OptionsOnSpot')
   const [themeId, setThemeId] = useState('midnight')
   const [withDisclaimer, setWithDisclaimer] = useState(true)
@@ -276,32 +255,13 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
   const [zoomIdx, setZoomIdx] = useState<number | null>(null)
 
   const cardRefs = useRef<(HTMLDivElement | null)[]>([])
-  const seededRef = useRef(0)
-
-  // 首次进入：默认选第一个人设
-  useEffect(() => {
-    if (personaId === undefined && personas.length > 0) {
-      setPersonaId(personas[0].id)
-    }
-  }, [personas, personaId])
-
-  // 从内容工作台「图卡」按钮带入草稿
-  useEffect(() => {
-    if (!seed || seed.seq === seededRef.current) return
-    seededRef.current = seed.seq
-    if (seed.persona_id) setPersonaId(seed.persona_id)
-    setCoverTitle(seed.title || '')
-    setBody(seed.body || '')
-    setTagsText(seed.tags.join(' '))
-    if (seed.title) {
-      setCoverSub('')
-      setBrand('Founder of OptionsOnSpot')
-    }
-  }, [seed])
-
+  const personaId = value.persona_id
+  const coverTitle = value.title
+  const body = value.body
+  const tags = value.tags
+  const tagsText = tags.join(' ')
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
-  const tags = tagsText.split(/[\s,，#]+/).map((t) => t.trim()).filter(Boolean)
 
   const cards = useMemo<CardSpec[]>(() => {
     const list: CardSpec[] = [{ kind: 'cover', text: coverTitle || '标题待填写' }]
@@ -366,7 +326,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
             <Select
               style={{ width: '100%', marginTop: 4 }}
               value={personaId}
-              onChange={setPersonaId}
+              onChange={(nextId) => onChange({ persona_id: nextId })}
               options={personas.map((p) => ({ label: p.name, value: p.id }))}
               placeholder="选择人设"
             />
@@ -376,8 +336,8 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
             <Input
               style={{ marginTop: 4 }}
               value={coverTitle}
-              maxLength={30}
-              onChange={(e) => setCoverTitle(e.target.value)}
+              maxLength={20}
+              onChange={(e) => onChange({ title: e.target.value })}
               placeholder="如：灯下码农札记，今天开更"
             />
           </div>
@@ -397,7 +357,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
               style={{ marginTop: 4 }}
               rows={9}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={(e) => onChange({ body: e.target.value })}
               placeholder={'第一段会进第 1 张内容卡\n\n空行开启下一张卡\n\n长段会按句号自动拆分'}
             />
             <Text type="secondary" style={{ fontSize: 12 }}>
@@ -409,7 +369,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
             <Input
               style={{ marginTop: 4 }}
               value={tagsText}
-              onChange={(e) => setTagsText(e.target.value)}
+              onChange={(e) => onChange({ tags: e.target.value.split(/[\s,，#]+/).map((tag) => tag.trim()).filter(Boolean) })}
               placeholder="期权 被动收入 记账"
             />
           </div>
@@ -452,7 +412,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, posts, seed }) => {
           <Alert
             type="info"
             showIcon
-            message="发布流：导出 PNG → 小红书上传图卡 → 粘贴文案 → 发布后回内容工作台标记"
+            message="图卡是草稿的另一种编辑视图：导出 PNG 后前往小红书上传，再复制文案并人工发布；发布后回内容库登记"
             style={{ fontSize: 12 }}
           />
         </Space>

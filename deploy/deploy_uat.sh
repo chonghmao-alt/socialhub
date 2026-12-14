@@ -33,7 +33,7 @@ fi
 echo "==> [2/4] 同步代码到 $HOST:~/socialhub/"
 rsync -az --delete \
   --exclude '.git' --exclude 'node_modules' --exclude '.venv' \
-  --exclude '*.db' --exclude '.env' \
+  --exclude '*.db' --exclude '.env' --exclude 'data/' --exclude 'media/' --exclude 'backend/media/' \
   -e "ssh -i $KEY" \
   "$ROOT/" "$HOST:~/socialhub/"
 
@@ -57,4 +57,6 @@ sleep 2
 curl -fsS http://127.0.0.1:8800/api/health && echo " <- health OK"
 REMOTE
 
-echo "==> [4/4] 完成。前端静态文件待 nginx 指向 ~/socialhub/frontend/dist"
+ssh -i "$KEY" "$HOST" 'mkdir -p ~/socialhub/data/media'
+
+echo "==> [4/4] 完成。访问 https://43.139.173.157/social/"

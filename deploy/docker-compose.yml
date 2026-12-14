@@ -11,6 +11,8 @@ services:
     volumes:
       # SQLite 数据持久化（DATABASE_URL=sqlite:////srv/data/socialhub.db）
       - ../data:/srv/data
+      # 上传的图片/视频素材持久化（MEDIA_DIR 默认解析到 /srv/data/media）
+      - ../data/media:/srv/data/media
     ports:
       - '127.0.0.1:8800:8800'
     networks:

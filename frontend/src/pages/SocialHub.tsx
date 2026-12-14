@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -13,15 +13,17 @@ import {
   Modal,
   Popconfirm,
   Select,
+  Segmented,
   Space,
   Table,
   Tabs,
   Tag,
   Typography,
+  Upload,
 } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio, { type CardSeed } from './social/CardStudio'
+import CardStudio from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -43,6 +45,8 @@ import {
   UserOutlined,
   HistoryOutlined,
   WarningOutlined,
+  VideoCameraOutlined,
+  FileImageOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 
@@ -82,13 +86,26 @@ export interface Persona {
   enabled: boolean
 }
 
+type NoteType = 'video' | 'image_text' | 'long_text'
+type MediaType = 'image' | 'video'
+
+interface MediaAsset {
+  id: string
+  name: string
+  media_type: MediaType
+  mime_type: string
+  size: number
+}
+
 export interface Post {
   id: number
   persona_id: number
   plan_item_id: number | null
   title: string
+  note_type: NoteType
   body: string
   tags: string[]
+  media_assets: MediaAsset[]
   cover_note: string | null
   pillar: string | null
   source: string
@@ -138,6 +155,8 @@ interface ContentPlan {
 
 // 访问令牌：后端 SOCIAL_AUTH_TOKEN 配置后，登录框输入一次存本地
 const AUTH_TOKEN_KEY = 'socialhub.authToken'
+const UNAUTHORIZED_EVENT = 'socialhub:unauthorized'
+const UNAUTHORIZED_MESSAGE = '访问令牌缺失或不正确，请在弹窗中填入服务器令牌后重试'
 
 const readAuthToken = (): string => localStorage.getItem(AUTH_TOKEN_KEY) || ''
 
@@ -152,12 +171,24 @@ const api = async <T,>(url: string, options?: RequestInit): Promise<T> => {
   })
   const data = await res.json()
   if (!res.ok) {
+    if (res.status === 401) {
+      window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
+      throw new Error(UNAUTHORIZED_MESSAGE)
+    }
     throw new Error(data.detail || data.message || `请求失败 ${res.status}`)
   }
   return data
 }
 
 // ==================== 常量 ====================
+
+const NOTE_TYPE_META: Record<NoteType, { label: string; icon: React.ReactNode }> = {
+  image_text: { label: '图文', icon: <FileImageOutlined /> },
+  long_text: { label: '长文', icon: <FileTextOutlined /> },
+  video: { label: '视频', icon: <VideoCameraOutlined /> },
+}
+
+const isVideoFile = (file: File): boolean => file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(file.name)
 
 const STATUS_TAG: Record<string, { color: string; label: string }> = {
   draft: { color: 'default', label: '草稿' },
@@ -220,9 +251,12 @@ const SocialHub: React.FC = () => {
   const [recordModal, setRecordModal] = useState<PublishRecord | null>(null)
   const [planModal, setPlanModal] = useState<Partial<PlanItem> | null>(null)
 
-  // 工作区导航 + 从内容库带入的图卡草稿种子
+  // 工作区导航与统一创作编辑器
   const [activeTab, setActiveTab] = useState('overview')
-  const [cardSeed, setCardSeed] = useState<CardSeed | null>(null)
+  const [editorMode, setEditorMode] = useState<'text' | 'cards'>('text')
+  const [pendingMedia, setPendingMedia] = useState<File[]>([])
+  const [mediaPreviewUrls, setMediaPreviewUrls] = useState<Record<string, string>>({})
+  const [savingPost, setSavingPost] = useState(false)
 
   // 访问令牌弹窗
   const [tokenModal, setTokenModal] = useState(false)
@@ -233,6 +267,74 @@ const SocialHub: React.FC = () => {
   const [generateForm] = Form.useForm()
   const [planForm] = Form.useForm()
   const [planGroupForm] = Form.useForm()
+  const initialPostSnapshot = useRef('')
+
+  const snapshotPost = (post: Partial<Post> | null) => JSON.stringify({
+    persona_id: post?.persona_id,
+    title: post?.title || '',
+    note_type: post?.note_type || 'image_text',
+    body: post?.body || '',
+    tags: post?.tags || [],
+    media_assets: post?.media_assets || [],
+    cover_note: post?.cover_note || '',
+    pillar: post?.pillar || '',
+    plan_item_id: post?.plan_item_id || null,
+  })
+
+  // 401 自助恢复：写操作被门禁拒绝时自动打开令牌弹窗（1 秒内只触发一次）
+  const unauthorizedGuard = useRef(0)
+  const openTokenModal = useCallback(() => {
+    tokenForm.setFieldsValue({ token: readAuthToken() })
+    setTokenModal(true)
+  }, [tokenForm])
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      const now = Date.now()
+      if (now - unauthorizedGuard.current < 1000) return
+      unauthorizedGuard.current = now
+      openTokenModal()
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+  }, [openTokenModal])
+
+  useEffect(() => {
+    let cancelled = false
+    const objectUrls: string[] = []
+    const loadPreviews = async () => {
+      const urls: Record<string, string> = {}
+      for (const [index, file] of pendingMedia.entries()) {
+        const key = `pending-${index}-${file.name}-${file.lastModified}`
+        const url = URL.createObjectURL(file)
+        objectUrls.push(url)
+        urls[key] = url
+      }
+      for (const asset of postDrawer?.media_assets || []) {
+        try {
+          const response = await fetch(`/api/social/media/${asset.id}`, {
+            headers: { Authorization: `Bearer ${readAuthToken()}` },
+          })
+          if (response.status === 401) {
+            window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
+            continue
+          }
+          if (!response.ok) continue
+          const url = URL.createObjectURL(await response.blob())
+          objectUrls.push(url)
+          urls[asset.id] = url
+        } catch {
+          continue
+        }
+      }
+      if (!cancelled) setMediaPreviewUrls(urls)
+    }
+    loadPreviews()
+    return () => {
+      cancelled = true
+      objectUrls.forEach((url) => URL.revokeObjectURL(url))
+    }
+  }, [postDrawer?.id, postDrawer?.media_assets, pendingMedia])
 
   // 选题规划页签：账号总入口（默认账号自动带入，仅此处可切换）
   const [planPersonaId, setPlanPersonaId] = useState<number | null>(readStoredPlanPersona)
@@ -246,6 +348,10 @@ const SocialHub: React.FC = () => {
     (id: number) => personas.find((p) => p.id === id)?.name || `#${id}`,
     [personas],
   )
+  const defaultPersona = personas.find((persona) => {
+    const account = accounts.find((item) => item.id === persona.account_id)
+    return platforms.find((item) => item.id === account?.platform_id)?.code === 'xhs'
+  }) || personas[0]
 
   // ==================== 数据加载 ====================
 
@@ -372,18 +478,40 @@ const SocialHub: React.FC = () => {
 
   // ==================== 帖子操作 ====================
 
-  const savePost = async () => {
-    if (!postDrawer) return
-    const payload = {
-      persona_id: postDrawer.persona_id,
-      title: postDrawer.title || '',
-      body: postDrawer.body || '',
-      tags: postDrawer.tags || [],
-      cover_note: postDrawer.cover_note,
-      pillar: postDrawer.pillar,
-      plan_item_id: postDrawer.plan_item_id,
+  const uploadMedia = async (file: File): Promise<MediaAsset> => {
+    const formData = new FormData()
+    formData.append('file', file)
+    const token = readAuthToken()
+    const response = await fetch('/api/social/media', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    })
+    const data = await response.json()
+    if (!response.ok) {
+      if (response.status === 401) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
+      throw new Error(data.detail || `媒体上传失败 ${response.status}`)
     }
+    return data.data as MediaAsset
+  }
+
+  const savePost = async () => {
+    if (!postDrawer || savingPost) return
+    setSavingPost(true)
+    const uploaded: MediaAsset[] = []
     try {
+      for (const file of pendingMedia) uploaded.push(await uploadMedia(file))
+      const payload = {
+        persona_id: postDrawer.persona_id,
+        title: postDrawer.title || '',
+        note_type: postDrawer.note_type || 'image_text',
+        body: postDrawer.body || '',
+        tags: postDrawer.tags || [],
+        media_assets: [...(postDrawer.media_assets || []), ...uploaded],
+        cover_note: postDrawer.cover_note,
+        pillar: postDrawer.pillar,
+        plan_item_id: postDrawer.plan_item_id,
+      }
       if (postDrawer.id) {
         await api(`/api/social/posts/${postDrawer.id}`, {
           method: 'PATCH',
@@ -393,11 +521,148 @@ const SocialHub: React.FC = () => {
         await api('/api/social/posts', { method: 'POST', body: JSON.stringify(payload) })
       }
       message.success('已保存')
+      setPendingMedia([])
+      initialPostSnapshot.current = ''
       setPostDrawer(null)
       loadAll()
     } catch (e) {
+      await Promise.all(uploaded.map((asset) => api(`/api/social/media/${asset.id}`, { method: 'DELETE' }).catch(() => undefined)))
       message.error((e as Error).message)
+    } finally {
+      setSavingPost(false)
     }
+  }
+
+  const openPostEditor = (post: Post) => {
+    setEditorMode('text')
+    setPendingMedia([])
+    const normalized = { ...post, note_type: post.note_type || 'image_text', media_assets: post.media_assets || [] }
+    initialPostSnapshot.current = snapshotPost(normalized)
+    setPostDrawer(normalized)
+  }
+
+  const requestCloseEditor = () => {
+    if (!postDrawer || savingPost) return
+    const pendingSignature = pendingMedia.map((file) => `${file.name}:${file.size}:${file.lastModified}`).join('|')
+    const changed = snapshotPost(postDrawer) !== initialPostSnapshot.current || pendingSignature.length > 0
+    if (!changed) {
+      setPendingMedia([])
+      setPostDrawer(null)
+      return
+    }
+    Modal.confirm({
+      title: '放弃未保存的修改？',
+      content: '文案、笔记形式或附件有未保存更改，关闭后这些修改将丢失。',
+      okText: '放弃修改',
+      cancelText: '继续编辑',
+      okButtonProps: { danger: true },
+      onOk: () => {
+        setPendingMedia([])
+        setPostDrawer(null)
+      },
+    })
+  }
+
+  const changeEditorPersona = (personaId: number) => {
+    if (!postDrawer) return
+    const persona = personas.find((item) => item.id === personaId)
+    const account = accounts.find((item) => item.id === persona?.account_id)
+    const nextIsXhs = platforms.find((item) => item.id === account?.platform_id)?.code === 'xhs'
+    const hasMedia = (postDrawer.media_assets || []).length > 0 || pendingMedia.length > 0
+    const applyChange = () => {
+      setPostDrawer({
+        ...postDrawer,
+        persona_id: personaId,
+        note_type: nextIsXhs ? (postDrawer.note_type || 'image_text') : 'image_text',
+        ...(nextIsXhs ? {} : { media_assets: [] }),
+      })
+      if (!nextIsXhs) {
+        setPendingMedia([])
+        setEditorMode('text')
+      }
+    }
+    if (!nextIsXhs && hasMedia) {
+      Modal.confirm({
+        title: '切换到非小红书账号？',
+        content: '该账号不支持小红书笔记附件，继续后会从当前草稿移除媒体素材。',
+        okText: '切换账号',
+        cancelText: '保留当前账号',
+        onOk: applyChange,
+      })
+    } else {
+      applyChange()
+    }
+  }
+
+  const changeNoteType = (noteType: NoteType) => {
+    if (!postDrawer || noteType === postDrawer.note_type) return
+    const desiredType: MediaType = noteType === 'video' ? 'video' : 'image'
+    const incompatibleExisting = (postDrawer.media_assets || []).filter((asset) => asset.media_type !== desiredType)
+    const incompatiblePending = pendingMedia.filter((file) => (isVideoFile(file) ? 'video' : 'image') !== desiredType)
+    const applyChange = () => {
+      setPostDrawer({
+        ...postDrawer,
+        note_type: noteType,
+        media_assets: (postDrawer.media_assets || []).filter((asset) => asset.media_type === desiredType),
+      })
+      setPendingMedia(pendingMedia.filter((file) => (isVideoFile(file) ? 'video' : 'image') === desiredType))
+      if (noteType === 'video') setEditorMode('text')
+    }
+    if (incompatibleExisting.length || incompatiblePending.length) {
+      Modal.confirm({
+        title: '切换笔记形式？',
+        content: '当前附件与新形式不匹配。继续后会从草稿中移除这些附件；保存笔记后，未被其它笔记使用的旧媒体文件会自动清理。',
+        okText: '切换形式',
+        cancelText: '保留当前形式',
+        onOk: applyChange,
+      })
+    } else {
+      applyChange()
+    }
+  }
+
+  const removeExistingMedia = (id: string) => {
+    if (!postDrawer) return
+    setPostDrawer({ ...postDrawer, media_assets: (postDrawer.media_assets || []).filter((asset) => asset.id !== id) })
+  }
+
+  const removePendingMedia = (index: number) => {
+    setPendingMedia((current) => current.filter((_, itemIndex) => itemIndex !== index))
+  }
+
+  const queueMedia = (file: File) => {
+    if (!postDrawer) return false
+    const isVideo = isVideoFile(file)
+    const expectedVideo = postDrawer.note_type === 'video'
+    if (isVideo !== expectedVideo) {
+      message.warning(expectedVideo ? '视频笔记请选择视频文件' : '当前形式请选择图片文件')
+      return false
+    }
+    const sizeLimit = isVideo ? 300 : 20
+    if (file.size > sizeLimit * 1024 * 1024) {
+      message.warning(`${isVideo ? '视频' : '图片'}不能超过 ${sizeLimit} MB`)
+      return false
+    }
+    const existing = postDrawer.media_assets || []
+    const pendingCount = pendingMedia.length
+    if (isVideo && (existing.some((asset) => asset.media_type === 'video') || pendingCount > 0)) {
+      message.warning('视频笔记仅支持上传一个视频')
+      return false
+    }
+    if (!isVideo && existing.filter((asset) => asset.media_type === 'image').length + pendingCount >= 18) {
+      message.warning('最多添加 18 张图片')
+      return false
+    }
+    if (!isVideo) {
+      const existingBytes = existing.filter((asset) => asset.media_type === 'image').reduce((total, asset) => total + asset.size, 0)
+      const pendingBytes = pendingMedia.reduce((total, pending) => total + pending.size, 0)
+      if (existingBytes + pendingBytes + file.size > 100 * 1024 * 1024) {
+        message.warning('笔记图片总大小不能超过 100 MB')
+        return false
+      }
+    }
+    setPendingMedia((current) => [...current, file])
+    return false
   }
 
   const generatePost = async () => {
@@ -411,7 +676,11 @@ const SocialHub: React.FC = () => {
         res.meta.llm_used ? 'AI 草稿已生成' : 'LLM 未配置，已生成模板草稿（可编辑）',
       )
       setGenerateModal(false)
-      setPostDrawer(res.data)
+      setEditorMode('text')
+      setPendingMedia([])
+      const generated = { ...res.data, note_type: res.data.note_type || 'image_text', media_assets: res.data.media_assets || [] }
+      initialPostSnapshot.current = snapshotPost(generated)
+      setPostDrawer(generated)
       loadAll()
     } catch (e) {
       message.error((e as Error).message)
@@ -424,21 +693,27 @@ const SocialHub: React.FC = () => {
       setActiveTab('accounts')
       return
     }
-    setPostDrawer({
-      persona_id: personas[0].id,
+    setEditorMode('text')
+    setPendingMedia([])
+    const draft = {
+      persona_id: (defaultPersona || personas[0]).id,
       title: '',
+      note_type: 'image_text' as NoteType,
       body: '',
       tags: [],
+      media_assets: [],
       taboo_hits: [],
       status: 'draft',
       source: 'manual',
       plan_item_id: null,
-    })
+    }
+    initialPostSnapshot.current = snapshotPost(draft)
+    setPostDrawer(draft)
   }
 
   const openGenerate = (values?: Partial<{ persona_id: number; topic: string; pillar: string; plan_item_id: number }>) => {
     generateForm.resetFields()
-    if (values) generateForm.setFieldsValue(values)
+    generateForm.setFieldsValue({ persona_id: defaultPersona?.id, ...values })
     setGenerateModal(true)
   }
 
@@ -703,6 +978,14 @@ const SocialHub: React.FC = () => {
 
   // 账号与人设合并视图：一行 = 一个账号及其人设（1:1 场景下避免两张表割裂）
   const personaOf = (accountId: number) => personas.find((p) => p.account_id === accountId)
+  const postMissingRequiredMedia = (post: Post) => {
+    const persona = personas.find((item) => item.id === post.persona_id)
+    const account = accounts.find((item) => item.id === persona?.account_id)
+    const platform = platforms.find((item) => item.id === account?.platform_id)
+    if (platform?.code !== 'xhs') return false
+    const mediaTypes = new Set((post.media_assets || []).map((asset) => asset.media_type))
+    return post.note_type === 'video' ? !mediaTypes.has('video') : post.note_type !== 'long_text' && !mediaTypes.has('image')
+  }
 
   const accountColumns: ColumnsType<Account> = [
     {
@@ -847,12 +1130,14 @@ const SocialHub: React.FC = () => {
       dataIndex: 'title',
       ellipsis: true,
       render: (t, row) => (
-        <Space direction="vertical" size={0}>
+        <Space direction="vertical" size={2}>
           <Text strong>{t || '(无标题)'}</Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {personaName(row.persona_id)} · v{row.version} ·{' '}
-            {row.source === 'ai' ? 'AI生成' : row.source === 'data' ? '模板' : '手动'}
-          </Text>
+          <Space size={4} wrap>
+            <Tag className="post-format-tag" icon={NOTE_TYPE_META[row.note_type || 'image_text'].icon}>{NOTE_TYPE_META[row.note_type || 'image_text'].label}</Tag>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {personaName(row.persona_id)} · v{row.version} · {row.source === 'ai' ? 'AI生成' : row.source === 'data' ? '模板' : '手动'}
+            </Text>
+          </Space>
         </Space>
       ),
     },
@@ -880,31 +1165,14 @@ const SocialHub: React.FC = () => {
     },
     {
       title: '操作',
-      width: 330,
+      width: 270,
       render: (_, row) => (
         <Space wrap>
-          <Button size="small" icon={<EditOutlined />} onClick={() => setPostDrawer(row)}>
+          <Button size="small" icon={<EditOutlined />} onClick={() => openPostEditor(row)}>
             编辑
           </Button>
           <Button size="small" icon={<CopyOutlined />} onClick={() => copyPost(row)}>
             复制
-          </Button>
-          <Button
-            size="small"
-            icon={<PictureOutlined />}
-            title="用此草稿生成小红书图卡"
-            onClick={() => {
-              setCardSeed({
-                persona_id: row.persona_id,
-                title: row.title,
-                body: row.body,
-                tags: row.tags,
-                seq: Date.now(),
-              })
-              setActiveTab('cards')
-            }}
-          >
-            图卡
           </Button>
           {row.status === 'draft' && (
             <Button
@@ -912,7 +1180,8 @@ const SocialHub: React.FC = () => {
               type="primary"
               ghost
               icon={<SendOutlined />}
-              disabled={row.taboo_hits.length > 0}
+              title={postMissingRequiredMedia(row) ? (row.note_type === 'video' ? '视频笔记请先添加视频素材' : '图文笔记请先添加图片') : undefined}
+              disabled={row.taboo_hits.length > 0 || postMissingRequiredMedia(row)}
               onClick={() => markPublished(row)}
             >
               发布
@@ -974,7 +1243,7 @@ const SocialHub: React.FC = () => {
               size="small"
               onClick={() => {
                 const post = posts.find((p) => p.id === row.post_id)
-                if (post) setPostDrawer(post)
+                if (post) openPostEditor(post)
               }}
             >
               看稿
@@ -1091,9 +1360,12 @@ const SocialHub: React.FC = () => {
   const accountPillarCount = personas.reduce((total, persona) => total + persona.content_pillars.length, 0)
   const redlineCount = posts.filter((post) => post.taboo_hits.length > 0).length
   const pageTitles: Record<string, string> = {
-    overview: '创作总览', posts: '内容库', plan: '选题规划', cards: '图卡工坊', records: '发布记录', accounts: '账号与人设',
+    overview: '创作总览', posts: '内容库', plan: '选题规划', records: '发布记录', accounts: '账号与人设',
   }
   const editingPersona = personas.find((persona) => persona.id === postDrawer?.persona_id)
+  const editingAccount = accounts.find((account) => account.id === editingPersona?.account_id)
+  const editingPlatform = platforms.find((platform) => platform.id === editingAccount?.platform_id)
+  const isXhsNote = editingPlatform?.code === 'xhs'
   const liveTabooHits = editingPersona?.taboo_words.filter((word) =>
     `${postDrawer?.title || ''} ${postDrawer?.body || ''}`.toLowerCase().includes(word.toLowerCase()),
   ) ?? []
@@ -1110,7 +1382,6 @@ const SocialHub: React.FC = () => {
           <button className={activeTab === 'overview' ? 'is-active' : ''} onClick={() => setActiveTab('overview')}><HomeOutlined /><span className="studio-nav__text">创作总览</span></button>
           <button className={activeTab === 'posts' ? 'is-active' : ''} onClick={() => setActiveTab('posts')}><FileTextOutlined /><span className="studio-nav__text">内容库</span><em>{posts.length}</em></button>
           <button className={activeTab === 'plan' ? 'is-active' : ''} onClick={() => setActiveTab('plan')}><ScheduleOutlined /><span className="studio-nav__text">选题规划</span><em>{upcomingTopics.length}</em></button>
-          <button className={activeTab === 'cards' ? 'is-active' : ''} onClick={() => setActiveTab('cards')}><PictureOutlined /><span className="studio-nav__text">图卡工坊</span></button>
           <button className={activeTab === 'records' ? 'is-active' : ''} onClick={() => setActiveTab('records')}><HistoryOutlined /><span className="studio-nav__text">发布记录</span><em>{records.length}</em></button>
         </nav>
         <div className="studio-sidebar__label studio-sidebar__label--manage">管理</div>
@@ -1119,13 +1390,10 @@ const SocialHub: React.FC = () => {
         </nav>
         <div className="studio-sidebar__spacer" />
         <div className="studio-sidebar__profile">
-          <span className="studio-avatar">{personas[0]?.name?.slice(0, 1) || 'S'}</span>
-          <span className="studio-sidebar__profile-copy"><strong>{personas[0]?.name || '欢迎使用'}</strong><small>{accounts.length} 个社交账号</small></span>
+          <span className="studio-avatar">{(defaultPersona?.name || 'S').slice(0, 1)}</span>
+          <span className="studio-sidebar__profile-copy"><strong>{defaultPersona?.name || '欢迎使用'}</strong><small>{accounts.length} 个社交账号</small></span>
         </div>
-        <Button className="studio-token-button" type="text" icon={<KeyOutlined />} onClick={() => {
-          tokenForm.setFieldsValue({ token: readAuthToken() })
-          setTokenModal(true)
-        }}>访问令牌</Button>
+        <Button className="studio-token-button" type="text" icon={<KeyOutlined />} onClick={openTokenModal}>访问令牌</Button>
       </aside>
 
       <main className="social-hub">
@@ -1138,6 +1406,7 @@ const SocialHub: React.FC = () => {
           </div>
           <Space>
             <span className="studio-date">{dayjs().format('YYYY年M月D日')}</span>
+            <Button className="studio-header-token" type="text" icon={<KeyOutlined />} onClick={openTokenModal}>令牌</Button>
             <Button icon={<ReloadOutlined />} onClick={loadAll} loading={loading}>刷新</Button>
           </Space>
         </header>
@@ -1173,7 +1442,7 @@ const SocialHub: React.FC = () => {
             <div className="studio-dashboard__grid">
               <section className="studio-panel">
                 <div className="studio-panel__heading"><div><span className="studio-eyebrow">NEXT UP</span><h2>继续完善</h2></div><Button type="link" onClick={() => { setPostStatus('draft'); setActiveTab('posts') }}>查看全部 <span>→</span></Button></div>
-                {sortedDrafts.length ? <div className="studio-task-list">{sortedDrafts.slice(0, 5).map((post) => <button className="studio-task" key={post.id} onClick={() => setPostDrawer(post)}><span className="studio-task__marker"><FileTextOutlined /></span><span className="studio-task__copy"><strong>{post.title || '未命名草稿'}</strong><small>{personaName(post.persona_id)} · {post.updated_at ? dayjs(post.updated_at).format('M月D日更新') : '尚未编辑'}</small></span><span className={post.taboo_hits.length ? 'studio-task__status is-warning' : 'studio-task__status'}>{post.taboo_hits.length ? `检查 ${post.taboo_hits.length} 项` : '继续编辑'} <b>→</b></span></button>)}</div> : <div className="studio-empty"><span>✳</span><strong>你的创作空间已就绪</strong><small>创建一篇草稿，开始把想法变成内容。</small><Button type="primary" onClick={createDraft}>新建第一篇</Button></div>}
+                {sortedDrafts.length ? <div className="studio-task-list">{sortedDrafts.slice(0, 5).map((post) => <button className="studio-task" key={post.id} onClick={() => openPostEditor(post)}><span className="studio-task__marker"><FileTextOutlined /></span><span className="studio-task__copy"><strong>{post.title || '未命名草稿'}</strong><small>{personaName(post.persona_id)} · {post.updated_at ? dayjs(post.updated_at).format('M月D日更新') : '尚未编辑'}</small></span><span className={post.taboo_hits.length ? 'studio-task__status is-warning' : 'studio-task__status'}>{post.taboo_hits.length ? `检查 ${post.taboo_hits.length} 项` : '继续编辑'} <b>→</b></span></button>)}</div> : <div className="studio-empty"><span>✳</span><strong>你的创作空间已就绪</strong><small>创建一篇草稿，开始把想法变成内容。</small><Button type="primary" onClick={createDraft}>新建第一篇</Button></div>}
               </section>
 
               <section className="studio-panel studio-panel--topics">
@@ -1214,11 +1483,6 @@ const SocialHub: React.FC = () => {
                 />
               </Card>
             ),
-          },
-          {
-            key: 'cards',
-            label: '图卡工坊',
-            children: <CardStudio personas={personas} posts={posts} seed={cardSeed} />,
           },
           {
             key: 'plan',
@@ -1699,34 +1963,106 @@ const SocialHub: React.FC = () => {
         </Form>
       </Modal>
 
-      {/* 帖子编辑抽屉 */}
+      {/* 统一笔记编辑器：笔记形式、内容编辑与图卡排版共享同一份草稿 */}
       <Drawer
-        title={<div className="editor-drawer-title"><span className="studio-eyebrow">POST COMPOSER</span><strong>{postDrawer?.id ? `编辑草稿 v${postDrawer.version}` : '新建内容'}</strong><small>{editingPersona?.name || '选择内容人设'} · 小红书标题建议不超过 20 字</small></div>}
+        title={<div className="editor-drawer-title"><span className="studio-eyebrow">{isXhsNote ? 'XIAOHONGSHU NOTE STUDIO' : 'SOCIAL CONTENT STUDIO'}</span><strong>{postDrawer?.id ? `编辑${isXhsNote ? '笔记' : '帖子'} v${postDrawer.version}` : `新建${isXhsNote ? '笔记' : '帖子'}`}</strong><small>{editingPersona?.name || '选择内容人设'} · 文案与排版共用同一份草稿</small></div>}
         open={postDrawer !== null}
-        onClose={() => setPostDrawer(null)}
-        width={1180}
+        onClose={requestCloseEditor}
+        width={1360}
         className="post-editor-drawer"
-        extra={<Space>{liveTabooHits.length > 0 && <Tag color="red">红线词 {liveTabooHits.length}</Tag>}<Button type="primary" icon={<CheckOutlined />} onClick={savePost}>保存草稿</Button></Space>}
+        extra={<Space>{liveTabooHits.length > 0 && <Tag color="red">红线词 {liveTabooHits.length}</Tag>}<Button type="primary" icon={<CheckOutlined />} loading={savingPost} onClick={savePost}>保存草稿</Button></Space>}
       >
         {postDrawer && (
-          <div className="editor-layout">
-            <section className="editor-fields">
-              {liveTabooHits.length > 0 && <Alert type="error" showIcon message={`检测到可能的红线词：${liveTabooHits.join('、')}`} description="请调整文案后再保存；发布前仍会由服务端执行最终校验。" />}
-              <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={(persona_id) => setPostDrawer({ ...postDrawer, persona_id })} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>
-              <div className="editor-field"><label>标题 <span>小红书建议 20 字以内</span></label><Input size="large" placeholder="写一个让人想点开的标题" value={postDrawer.title} onChange={(event) => setPostDrawer({ ...postDrawer, title: event.target.value })} maxLength={20} showCount /></div>
-              <div className="editor-field"><label>正文 <span>{(postDrawer.body || '').length} 字</span></label><TextArea className="editor-body-input" placeholder="写下你的内容。空行可以分段，让阅读更轻松。" value={postDrawer.body} onChange={(event) => setPostDrawer({ ...postDrawer, body: event.target.value })} rows={16} /></div>
-              <div className="editor-field"><label>话题标签</label><Select mode="tags" placeholder="输入后回车添加标签" value={postDrawer.tags || []} onChange={(tags) => setPostDrawer({ ...postDrawer, tags })} open={false} suffixIcon={null} /></div>
-              <div className="editor-field"><label>封面创意 <span>选填</span></label><Input placeholder="为后续图卡设计留下一句视觉提示" value={postDrawer.cover_note || ''} onChange={(event) => setPostDrawer({ ...postDrawer, cover_note: event.target.value })} /></div>
-            </section>
-            <aside className="editor-preview-column">
-              <div className="editor-preview-heading"><div><span className="studio-eyebrow">LIVE PREVIEW</span><h3>阅读预览</h3></div><span className={liveTabooHits.length ? 'editor-check is-warning' : 'editor-check'}><i />{liveTabooHits.length ? '需检查' : '文案检查通过'}</span></div>
-              <div className="editor-phone">
-                <div className="editor-phone__top"><span className="editor-phone__avatar">{editingPersona?.name?.slice(0, 1) || 'S'}</span><strong>{editingPersona?.name || '你的账号'}</strong><span>关注</span></div>
-                <div className="editor-phone__content"><h3>{postDrawer.title || '内容标题预览'}</h3><p>{postDrawer.body || '写下正文后，你的内容预览会显示在这里。试着用清晰的段落结构，让读者更容易读下去。'}</p>{postDrawer.cover_note && <div className="editor-cover-note"><PictureOutlined /> 封面灵感：{postDrawer.cover_note}</div>}{(postDrawer.tags || []).length > 0 && <div className="editor-phone__tags">{postDrawer.tags?.map((tag) => <span key={tag}>#{tag}</span>)}</div>}</div>
-                <div className="editor-phone__footer"><span>♡　评论　↗</span><small>发布前请在平台核对最终效果</small></div>
-              </div>
-              <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div><PictureOutlined /> 可继续制作配套图卡</div></div>
-            </aside>
+          <div className="unified-editor">
+            <div className="unified-editor__toolbar">
+              {isXhsNote && <div className="unified-editor__format-block">
+                <span className="unified-editor__label">笔记形式</span>
+                <Segmented
+                  value={postDrawer.note_type || 'image_text'}
+                  onChange={(value) => changeNoteType(value as NoteType)}
+                  options={[
+                    { label: <span><VideoCameraOutlined /> 上传视频</span>, value: 'video' },
+                    { label: <span><FileImageOutlined /> 上传图文</span>, value: 'image_text' },
+                    { label: <span><FileTextOutlined /> 写长文</span>, value: 'long_text' },
+                  ]}
+                />
+              </div>}
+              {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' && (
+                <div className="unified-editor__format-block unified-editor__mode-block">
+                  <span className="unified-editor__label">编辑方式</span>
+                  <Segmented value={editorMode} onChange={(value) => setEditorMode(value as 'text' | 'cards')} options={[{ label: '文案编辑', value: 'text' }, { label: <span><PictureOutlined /> 图卡排版</span>, value: 'cards' }]} />
+                </div>
+              )}
+              <p>{!isXhsNote ? '编辑常规社交帖子，保存后可复制文案并在对应平台发布。' : postDrawer.note_type === 'video' ? '上传视频素材，填写标题和描述；发布仍需前往小红书手动完成。' : postDrawer.note_type === 'long_text' ? '撰写长篇内容，可附图片；长文暂不提供图卡拆分导出。' : '上传图文素材，或切换到图卡排版制作 3:4 配图。'}</p>
+            </div>
+
+            {liveTabooHits.length > 0 && <Alert type="error" showIcon message={`检测到可能的红线词：${liveTabooHits.join('、')}`} description="调整内容后再保存；发布前服务端仍会执行最终校验。" />}
+
+            <div className={isXhsNote && editorMode === 'cards' && postDrawer.note_type === 'image_text' ? 'unified-editor__view unified-editor__view--cards' : 'unified-editor__view unified-editor__view--hidden'}>
+              <CardStudio
+                key={`${postDrawer.id || 'new'}-${postDrawer.persona_id}`}
+                personas={personas}
+                value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [] }}
+                onChange={(value) => setPostDrawer((current) => current ? { ...current, ...value } : current)}
+              />
+            </div>
+
+            <div className={editorMode === 'text' || !isXhsNote || postDrawer.note_type !== 'image_text' ? 'editor-layout' : 'editor-layout editor-layout--hidden'}>
+              <section className="editor-fields">
+                <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={changeEditorPersona} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>
+                <div className="editor-field"><label>标题 <span>{isXhsNote ? '小红书建议 20 字以内' : '清晰简洁地表达主题'}</span></label><Input size="large" placeholder="写一个让人想点开的标题" value={postDrawer.title} onChange={(event) => setPostDrawer({ ...postDrawer, title: event.target.value })} maxLength={isXhsNote ? 20 : 255} showCount={isXhsNote} /></div>
+
+                {isXhsNote && <div className="editor-field editor-media-field">
+                  <label>{postDrawer.note_type === 'video' ? '视频素材' : '图片素材'} <span>{postDrawer.note_type === 'video' ? 'MP4 / MOV / WebM · 单个不超过 300 MB' : 'JPG / PNG / WebP · 单张 20 MB，最多 18 张，合计 100 MB'}</span></label>
+                  <Upload.Dragger
+                    accept={postDrawer.note_type === 'video' ? 'video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm' : 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp'}
+                    multiple={postDrawer.note_type !== 'video'}
+                    showUploadList={false}
+                    beforeUpload={(file) => queueMedia(file)}
+                    className="editor-media-uploader"
+                  >
+                    <p className="ant-upload-drag-icon">{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />}</p>
+                    <p className="ant-upload-text">点击或拖拽{postDrawer.note_type === 'video' ? '视频' : '图片'}到此处</p>
+                    <p className="ant-upload-hint">文件在点击「保存草稿」时上传并关联到笔记</p>
+                  </Upload.Dragger>
+                  <div className="editor-media-grid">
+                    {(postDrawer.media_assets || []).map((asset) => (
+                      <div className="editor-media-item" key={asset.id}>
+                        {asset.media_type === 'video' ? (mediaPreviewUrls[asset.id] ? <video src={mediaPreviewUrls[asset.id]} controls /> : <span className="editor-media-placeholder"><VideoCameraOutlined /></span>) : (mediaPreviewUrls[asset.id] ? <img src={mediaPreviewUrls[asset.id]} alt={asset.name} /> : <span className="editor-media-placeholder"><PictureOutlined /></span>)}
+                        <div><span title={asset.name}>{asset.name}</span><small>{(asset.size / (1024 * 1024)).toFixed(1)} MB</small></div>
+                        <Button type="text" danger size="small" icon={<DeleteOutlined />} aria-label={`移除${asset.name}`} onClick={() => removeExistingMedia(asset.id)} />
+                      </div>
+                    ))}
+                    {pendingMedia.map((file, index) => {
+                      const previewKey = `pending-${index}-${file.name}-${file.lastModified}`
+                      const previewUrl = mediaPreviewUrls[previewKey]
+                      return <div className="editor-media-item" key={previewKey}>
+                        {isVideoFile(file) ? (previewUrl ? <video src={previewUrl} controls /> : <span className="editor-media-placeholder"><VideoCameraOutlined /></span>) : (previewUrl ? <img src={previewUrl} alt={file.name} /> : <span className="editor-media-placeholder"><PictureOutlined /></span>)}
+                        <div><span title={file.name}>{file.name}</span><small>{(file.size / (1024 * 1024)).toFixed(1)} MB · 待上传</small></div>
+                        <Button type="text" danger size="small" icon={<DeleteOutlined />} aria-label={`移除${file.name}`} onClick={() => removePendingMedia(index)} />
+                      </div>
+                    })}
+                  </div>
+                </div>}
+
+                <div className="editor-field"><label>{postDrawer.note_type === 'video' ? '视频描述' : postDrawer.note_type === 'long_text' ? '长文正文' : '正文'} <span>{(postDrawer.body || '').length} 字</span></label><TextArea className={`editor-body-input ${postDrawer.note_type === 'long_text' ? 'editor-body-input--long' : ''}`} placeholder={postDrawer.note_type === 'video' ? '补充视频说明、拍摄背景或内容摘要' : '写下你的内容。空行可以分段，让阅读更轻松。'} value={postDrawer.body} onChange={(event) => setPostDrawer({ ...postDrawer, body: event.target.value })} rows={postDrawer.note_type === 'long_text' ? 28 : postDrawer.note_type === 'video' ? 8 : 14} />
+                  {postDrawer.note_type === 'long_text' && <small className="editor-long-note">长文内容按纯文本保存；当前不提供富文本排版和博客发布功能。</small>}
+                </div>
+                <div className="editor-field"><label>话题标签</label><Select mode="tags" placeholder="输入后回车添加标签" value={postDrawer.tags || []} onChange={(tags) => setPostDrawer({ ...postDrawer, tags })} open={false} suffixIcon={null} /></div>
+                {isXhsNote && postDrawer.note_type === 'image_text' && <div className="editor-field"><label>封面创意 <span>选填</span></label><Input placeholder="为图卡封面留下一句视觉提示" value={postDrawer.cover_note || ''} onChange={(event) => setPostDrawer({ ...postDrawer, cover_note: event.target.value })} /></div>}
+              </section>
+              <aside className="editor-preview-column">
+                <div className="editor-preview-heading"><div><span className="studio-eyebrow">LIVE PREVIEW</span><h3>{!isXhsNote ? '帖子预览' : postDrawer.note_type === 'video' ? '视频笔记预览' : postDrawer.note_type === 'long_text' ? '长文阅读预览' : '图文阅读预览'}</h3></div><span className={liveTabooHits.length ? 'editor-check is-warning' : 'editor-check'}><i />{liveTabooHits.length ? '需检查' : '文案检查通过'}</span></div>
+                <div className="editor-phone">
+                  <div className="editor-phone__top"><span className="editor-phone__avatar">{editingPersona?.name?.slice(0, 1) || 'S'}</span><strong>{editingPersona?.name || '你的账号'}</strong><span>关注</span></div>
+                  {isXhsNote && postDrawer.note_type === 'video' && (postDrawer.media_assets || []).filter((asset) => asset.media_type === 'video').map((asset) => mediaPreviewUrls[asset.id] ? <video key={asset.id} className="editor-phone__video" src={mediaPreviewUrls[asset.id]} controls /> : null)}
+                  {isXhsNote && pendingMedia.filter(isVideoFile).map((file, index) => { const key = `pending-${index}-${file.name}-${file.lastModified}`; return mediaPreviewUrls[key] ? <video key={key} className="editor-phone__video" src={mediaPreviewUrls[key]} controls /> : null })}
+                  <div className="editor-phone__content"><h3>{postDrawer.title || '内容标题预览'}</h3><p className={postDrawer.note_type === 'long_text' ? 'editor-phone__long-copy' : ''}>{postDrawer.body || (postDrawer.note_type === 'video' ? '添加视频说明，预览将显示在这里。' : '写下正文后，你的内容预览会显示在这里。')}</p>{postDrawer.cover_note && <div className="editor-cover-note"><PictureOutlined /> 封面灵感：{postDrawer.cover_note}</div>}{(postDrawer.tags || []).length > 0 && <div className="editor-phone__tags">{postDrawer.tags?.map((tag) => <span key={tag}>#{tag}</span>)}</div>}</div>
+                  <div className="editor-phone__footer"><span>♡　评论　↗</span><small>{isXhsNote ? '最终发布请在小红书内完成' : '发布效果请以平台实际展示为准'}</small></div>
+                </div>
+                <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '可切换图卡排版导出配图'}</div></div>
+              </aside>
+            </div>
           </div>
         )}
       </Drawer>
@@ -1812,11 +2148,12 @@ const SocialHub: React.FC = () => {
       <Modal
         title="访问令牌"
         open={tokenModal}
+        okText="保存并生效"
         onOk={() => {
           const value = (tokenForm.getFieldValue('token') as string || '').trim()
           if (value) {
             localStorage.setItem(AUTH_TOKEN_KEY, value)
-            message.success('令牌已保存')
+            message.success('令牌已保存，请重试刚才的操作')
           } else {
             localStorage.removeItem(AUTH_TOKEN_KEY)
             message.info('令牌已清除（开发模式）')
@@ -1827,6 +2164,13 @@ const SocialHub: React.FC = () => {
         onCancel={() => setTokenModal(false)}
         destroyOnHidden
       >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="写操作需要访问令牌"
+          description="令牌与服务器 ~/socialhub/deploy/.env 中的 SOCIAL_AUTH_TOKEN 一致；仅按浏览器保存在本地，换浏览器或清除站点数据后需重新填入。"
+        />
         <Form form={tokenForm} layout="vertical">
           <Form.Item
             name="token"
