@@ -23,7 +23,7 @@ import {
 } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio from './social/CardStudio'
+import CardStudio, { DEFAULT_CARD_CONFIG, normalizeCardConfig, type CardConfig } from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -106,6 +106,7 @@ export interface Post {
   body: string
   tags: string[]
   media_assets: MediaAsset[]
+  card_config: CardConfig | null
   cover_note: string | null
   pillar: string | null
   source: string
@@ -275,6 +276,7 @@ const SocialHub: React.FC = () => {
     body: post?.body || '',
     tags: post?.tags || [],
     media_assets: post?.media_assets || [],
+    card_config: normalizeCardConfig(post?.card_config),
     cover_note: post?.cover_note || '',
     pillar: post?.pillar || '',
     plan_item_id: post?.plan_item_id || null,
@@ -516,6 +518,13 @@ const SocialHub: React.FC = () => {
     const uploaded: MediaAsset[] = []
     try {
       for (const file of pendingMedia) uploaded.push(await uploadMedia(file))
+      // 待上传图片的临时 key 在上传后换成真实 asset id，避免排版顺序丢失
+      const pendingKeyMap = new Map<string, string>()
+      pendingMedia.forEach((file, index) => {
+        const asset = uploaded[index]
+        if (asset) pendingKeyMap.set(`img:pending-${index}-${file.name}-${file.lastModified}`, `img:${asset.id}`)
+      })
+      const config = normalizeCardConfig(postDrawer.card_config)
       const payload = {
         persona_id: postDrawer.persona_id,
         title: postDrawer.title || '',
@@ -523,6 +532,7 @@ const SocialHub: React.FC = () => {
         body: postDrawer.body || '',
         tags: postDrawer.tags || [],
         media_assets: [...(postDrawer.media_assets || []), ...uploaded],
+        card_config: { ...config, order: config.order.map((key) => pendingKeyMap.get(key) || key) },
         cover_note: postDrawer.cover_note,
         pillar: postDrawer.pillar,
         plan_item_id: postDrawer.plan_item_id,
@@ -712,6 +722,7 @@ const SocialHub: React.FC = () => {
       body: '',
       tags: [],
       media_assets: [],
+      card_config: { ...DEFAULT_CARD_CONFIG },
       taboo_hits: [],
       status: 'draft',
       source: 'manual',
@@ -1373,6 +1384,7 @@ const SocialHub: React.FC = () => {
     overview: '创作总览', posts: '内容库', plan: '选题规划', records: '发布记录', accounts: '账号与人设',
   }
   const editingPersona = personas.find((persona) => persona.id === postDrawer?.persona_id)
+  const editorCardConfig = normalizeCardConfig(postDrawer?.card_config)
   const editingAccount = accounts.find((account) => account.id === editingPersona?.account_id)
   const editingPlatform = platforms.find((platform) => platform.id === editingAccount?.platform_id)
   const isXhsNote = editingPlatform?.code === 'xhs'
@@ -2054,6 +2066,8 @@ const SocialHub: React.FC = () => {
                     personas={personas}
                     value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [] }}
                     images={previewImages}
+                    config={editorCardConfig}
+                    onConfigChange={(patch) => setPostDrawer((prev) => prev ? { ...prev, card_config: { ...normalizeCardConfig(prev.card_config), ...patch } } : prev)}
                   />
                 ) : (
                   <div className="editor-phone">
@@ -2064,7 +2078,7 @@ const SocialHub: React.FC = () => {
                     <div className="editor-phone__footer"><span>♡　评论　↗</span><small>{isXhsNote ? '最终发布请在小红书内完成' : '发布效果请以平台实际展示为准'}</small></div>
                   </div>
                 )}
-                <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '可在「配图设置与导出」中导出配图'}</div></div>
+                <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '可在「图卡设置与排版顺序」中调整配图'}</div></div>
               </aside>
             </div>
           </div>

@@ -140,6 +140,7 @@ class SocialPost(Base):
     body = Column(Text, nullable=False, default='')
     tags = Column(Text, comment='标签 JSON 数组')
     media_assets = Column(Text, comment='媒体附件 JSON 数组')
+    card_config = Column(Text, comment='图卡与排版配置 JSON')
     cover_note = Column(String(500), comment='封面建议')
     pillar = Column(String(64), comment='所属内容支柱')
     source = Column(String(16), nullable=False, default='manual', comment='manual / ai / data')
@@ -160,6 +161,7 @@ class SocialPost(Base):
             'body': self.body,
             'tags': _json_loads(self.tags, []),
             'media_assets': _json_loads(self.media_assets, []),
+            'card_config': _json_loads(self.card_config, None),
             'cover_note': self.cover_note,
             'pillar': self.pillar,
             'source': self.source,

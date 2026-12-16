@@ -47,7 +47,7 @@ if _DIST.is_dir():
 
 @app.on_event('startup')
 def on_startup() -> None:
-    """建表并为既有帖子表补充笔记类型与媒体字段。"""
+    """建表并为既有帖子表补充笔记类型、媒体与图卡配置字段。"""
     Base.metadata.create_all(bind=engine)
     columns = {column['name'] for column in inspect(engine).get_columns('social_posts')}
     with engine.begin() as connection:
@@ -58,6 +58,10 @@ def on_startup() -> None:
         if 'media_assets' not in columns:
             connection.execute(text(
                 'ALTER TABLE social_posts ADD COLUMN media_assets TEXT'
+            ))
+        if 'card_config' not in columns:
+            connection.execute(text(
+                'ALTER TABLE social_posts ADD COLUMN card_config TEXT'
             ))
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     if not os.getenv('SOCIAL_AUTH_TOKEN'):

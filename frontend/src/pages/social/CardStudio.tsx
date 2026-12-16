@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { toPng } from 'html-to-image'
 import { Button, Input, Segmented, Switch, message } from 'antd'
-import { CopyOutlined, DesktopOutlined, DownloadOutlined, LeftOutlined, MobileOutlined, RightOutlined, SettingOutlined } from '@ant-design/icons'
+import { CopyOutlined, DesktopOutlined, DownloadOutlined, DownOutlined, LeftOutlined, MobileOutlined, RightOutlined, SettingOutlined, UpOutlined } from '@ant-design/icons'
 
 // ==================== 类型（与 SocialHub 共用结构） ====================
 
@@ -11,6 +11,41 @@ export interface PersonaLite {
   bio: string | null
   disclaimer: string | null
   content_pillars: { name: string; ratio: number }[]
+}
+
+// ==================== 图卡 / 排版配置（持久化到 social_posts.card_config） ====================
+
+export interface CardConfig {
+  generate_cards: boolean
+  theme: string
+  cover_sub: string
+  brand: string
+  with_disclaimer: boolean
+  with_tags_card: boolean
+  order: string[]
+}
+
+export const DEFAULT_CARD_CONFIG: CardConfig = {
+  generate_cards: true,
+  theme: 'midnight',
+  cover_sub: '',
+  brand: 'Founder of OptionsOnSpot',
+  with_disclaimer: true,
+  with_tags_card: true,
+  order: [],
+}
+
+export const normalizeCardConfig = (raw: unknown): CardConfig => {
+  const config = (raw && typeof raw === 'object' ? raw : {}) as Partial<CardConfig>
+  return {
+    generate_cards: config.generate_cards !== false,
+    theme: typeof config.theme === 'string' ? config.theme : DEFAULT_CARD_CONFIG.theme,
+    cover_sub: typeof config.cover_sub === 'string' ? config.cover_sub : '',
+    brand: typeof config.brand === 'string' ? config.brand : DEFAULT_CARD_CONFIG.brand,
+    with_disclaimer: config.with_disclaimer !== false,
+    with_tags_card: config.with_tags_card !== false,
+    order: Array.isArray(config.order) ? config.order.filter((k): k is string => typeof k === 'string') : [],
+  }
 }
 
 // ==================== 主题 ====================
@@ -88,6 +123,16 @@ interface CardSpec {
   kind: CardKind
   index?: number
   text?: string
+}
+
+const cardKeyOf = (spec: CardSpec): string =>
+  spec.kind === 'content' ? `card:content-${spec.index}` : `card:${spec.kind}`
+
+const cardLabelOf = (spec: CardSpec): string => {
+  if (spec.kind === 'cover') return '封面卡'
+  if (spec.kind === 'content') return `正文卡 ${String((spec.index ?? 0) + 1).padStart(2, '0')}`
+  if (spec.kind === 'tags') return '标签卡'
+  return '免责卡'
 }
 
 const decorStyle = (theme: Theme): React.CSSProperties => ({
@@ -225,6 +270,7 @@ const CardView: React.FC<{
 
 // ==================== 主组件：发布效果预览 ====================
 // 手机 = 图文上下，电脑 = 图文左右；只模拟布局与交互，不仿平台 UI 外壳。
+// 轮播 = 按正文生成的图卡 + 已上传图片，顺序由 config.order 决定并随草稿保存。
 
 export interface PreviewImage {
   key: string
@@ -236,19 +282,21 @@ interface CardStudioProps {
   personas: PersonaLite[]
   value: { persona_id: number; title: string; body: string; tags: string[] }
   images?: PreviewImage[]
+  config: CardConfig
+  onConfigChange: (patch: Partial<CardConfig>) => void
 }
 
 type Device = 'mobile' | 'desktop'
-type Slide =
-  | { key: string; kind: 'card'; cardIdx: number }
-  | { key: string; kind: 'image'; url: string; name: string }
 
-const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] }) => {
-  const [coverSub, setCoverSub] = useState('')
-  const [brand, setBrand] = useState('Founder of OptionsOnSpot')
-  const [themeId, setThemeId] = useState('midnight')
-  const [withDisclaimer, setWithDisclaimer] = useState(true)
-  const [withTagsCard, setWithTagsCard] = useState(true)
+interface Slide {
+  key: string
+  kind: 'card' | 'image'
+  cardIdx: number
+  name: string
+  url?: string
+}
+
+const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], config, onConfigChange }) => {
   const [exporting, setExporting] = useState(false)
   const [zoomCard, setZoomCard] = useState<number | null>(null)
   const [zoomImage, setZoomImage] = useState<string | null>(null)
@@ -263,6 +311,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
   const touchX = useRef<number | null>(null)
 
   const { persona_id: personaId, title, body, tags } = value
+  const { generate_cards: generateCards, theme: themeId, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, order } = config
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
 
@@ -274,15 +323,33 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
     return list
   }, [title, body, tags, withTagsCard, withDisclaimer])
 
-  const slides = useMemo<Slide[]>(
-    () => images.length
-      ? images.map((img) => ({ key: `img-${img.key}`, kind: 'image' as const, url: img.url, name: img.name }))
-      : cards.map((_, i) => ({ key: `card-${i}`, kind: 'card' as const, cardIdx: i })),
-    [images, cards],
+  const cardSlides = useMemo<Slide[]>(
+    () => generateCards
+      ? cards.map((spec, i) => ({ key: cardKeyOf(spec), kind: 'card' as const, cardIdx: i, name: cardLabelOf(spec) }))
+      : [],
+    [generateCards, cards],
   )
+  const imageSlides = useMemo<Slide[]>(
+    () => images.map((img) => ({ key: `img:${img.key}`, kind: 'image' as const, cardIdx: -1, url: img.url, name: img.name })),
+    [images],
+  )
+
+  // 默认顺序：生成图卡在前（封面作首图），已上传图片在后；order 中失效项忽略、新项追加
+  const slides = useMemo<Slide[]>(() => {
+    const pool = [...cardSlides, ...imageSlides]
+    if (!pool.length) return []
+    const byKey = new Map(pool.map((slide) => [slide.key, slide]))
+    const used = new Set<string>()
+    const ordered: Slide[] = []
+    for (const key of order) {
+      const slide = byKey.get(key)
+      if (slide && !used.has(key)) { ordered.push(slide); used.add(key) }
+    }
+    for (const slide of pool) if (!used.has(slide.key)) ordered.push(slide)
+    return ordered
+  }, [cardSlides, imageSlides, order])
+
   const activeIdx = Math.min(slideIdx, Math.max(slides.length - 1, 0))
-  const activeSlide = slides[activeIdx]
-  const usingRealImages = images.length > 0
 
   useEffect(() => { setSlideIdx(0) }, [slides.length])
 
@@ -315,28 +382,36 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
     />
   )
 
-  const exportOne = async (idx: number) => {
+  const exportOne = async (idx: number, filename?: string) => {
     const node = cardRefs.current[idx]
     if (!node) return
     const dataUrl = await toPng(node, { pixelRatio: 2, backgroundColor: theme.bg })
     const a = document.createElement('a')
-    a.download = `${fileNameBase}-${String(idx + 1).padStart(2, '0')}.png`
+    a.download = filename || `${fileNameBase}-${String(idx + 1).padStart(2, '0')}.png`
     a.href = dataUrl
     a.click()
   }
 
+  // 按排版顺序导出图卡，文件名序号 = 最终轮播位置，便于按序上传
   const exportAll = async () => {
-    if (cards.length > 18) {
-      message.warning('图卡超过 18 张（小红书上限），请精简正文')
+    if (slides.length > 18) {
+      message.warning('排版超过 18 张（小红书上限），请精简图卡或图片')
+      return
+    }
+    const cardPositions = slides
+      .map((slide, pos) => ({ slide, pos }))
+      .filter(({ slide }) => slide.kind === 'card')
+    if (!cardPositions.length) {
+      message.info('当前没有生成图卡，可在上方开启「按正文生成图卡」')
       return
     }
     setExporting(true)
     try {
-      for (let i = 0; i < cards.length; i++) {
-        await exportOne(i)
+      for (const { slide, pos } of cardPositions) {
+        await exportOne(slide.cardIdx, `${fileNameBase}-${String(pos + 1).padStart(2, '0')}.png`)
         await new Promise((r) => setTimeout(r, 350))
       }
-      message.success(`已导出 ${cards.length} 张图卡，直接上传小红书即可`)
+      message.success(`已按排版顺序导出 ${cardPositions.length} 张图卡`)
     } catch (e) {
       message.error(`导出失败：${(e as Error).message}`)
     } finally {
@@ -353,7 +428,13 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
   }
 
   const go = (delta: number) => setSlideIdx((i) => Math.max(0, Math.min(slides.length - 1, i + delta)))
-  const thumbScale = 0.42
+  const moveItem = (from: number, to: number) => {
+    if (to < 0 || to >= slides.length) return
+    const next = slides.map((slide) => slide.key)
+    ;[next[from], next[to]] = [next[to], next[from]]
+    onConfigChange({ order: next })
+  }
+  const orderScale = 0.09
   const zoomScale = 0.72
 
   return (
@@ -367,7 +448,11 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
             { label: <span><DesktopOutlined /> 电脑视图</span>, value: 'desktop' },
           ]}
         />
-        <span className="pp-bar__hint">{usingRealImages ? '图片为已上传素材' : '图片为将导出的图卡'} · 布局示意，非平台 UI 复刻</span>
+        <span className="pp-bar__switch">
+          按正文生成图卡
+          <Switch size="small" checked={generateCards} onChange={(v) => onConfigChange({ generate_cards: v })} />
+        </span>
+        <span className="pp-bar__hint">共 {slides.length} 张（图卡 {cardSlides.length} + 图片 {imageSlides.length}）· 第一张为封面 · 布局示意</span>
       </div>
 
       <div className={`pp-frame pp-frame--${device}`}>
@@ -383,28 +468,32 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
               if (Math.abs(delta) > 40) go(delta < 0 ? 1 : -1)
             }}
           >
-            <div className="pp-gallery__track" style={{ transform: `translateX(-${activeIdx * 100}%)` }}>
-              {slides.map((slide) => (
-                <div
-                  key={slide.key}
-                  className="pp-gallery__slide"
-                  onClick={() => {
-                    const current = slides[activeIdx]
-                    if (current?.kind === 'card') setZoomCard(current.cardIdx)
-                    else if (current?.kind === 'image') setZoomImage(current.url)
-                  }}
-                  title="点击放大"
-                >
-                  {slide.kind === 'card' ? (
-                    <div className="pp-gallery__scaler" style={{ transform: `scale(${cardScale})` }}>
-                      {renderCard(cards[slide.cardIdx])}
-                    </div>
-                  ) : (
-                    <img className="pp-gallery__image" src={slide.url} alt={slide.name} />
-                  )}
-                </div>
-              ))}
-            </div>
+            {slides.length === 0 ? (
+              <div className="pp-gallery__empty">暂无图片：开启「按正文生成图卡」或在左侧上传图片</div>
+            ) : (
+              <div className="pp-gallery__track" style={{ transform: `translateX(-${activeIdx * 100}%)` }}>
+                {slides.map((slide) => (
+                  <div
+                    key={slide.key}
+                    className="pp-gallery__slide"
+                    onClick={() => {
+                      const current = slides[activeIdx]
+                      if (current?.kind === 'card') setZoomCard(current.cardIdx)
+                      else if (current?.kind === 'image') setZoomImage(current.url || null)
+                    }}
+                    title="点击放大"
+                  >
+                    {slide.kind === 'card' ? (
+                      <div className="pp-gallery__scaler" style={{ transform: `scale(${cardScale})` }}>
+                        {renderCard(cards[slide.cardIdx])}
+                      </div>
+                    ) : (
+                      <img className="pp-gallery__image" src={slide.url} alt={slide.name} />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
             {slides.length > 1 && (
               <>
                 <button className="pp-gallery__arrow is-prev" disabled={activeIdx === 0} onClick={() => go(-1)} aria-label="上一张"><LeftOutlined /></button>
@@ -434,16 +523,51 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
 
       <div className="pp-settings">
         <button className="pp-settings__toggle" onClick={() => setSettingsOpen((v) => !v)}>
-          <SettingOutlined /> 配图设置与导出 <span>{settingsOpen ? '收起' : '展开'}</span>
+          <SettingOutlined /> 图卡设置与排版顺序 <span>{settingsOpen ? '收起' : '展开'}</span>
         </button>
         {settingsOpen && (
           <div className="pp-settings__body">
-            <div className="card-studio__settings">
+            <div className="pp-order">
+              <div className="pp-order__head">
+                <strong>排版顺序</strong>
+                <span>上移 / 下移调整，顺序随草稿保存；点缩略图可放大</span>
+              </div>
+              {slides.length === 0 && <div className="pp-order__empty">暂无图片素材</div>}
+              <div className="pp-order__list">
+                {slides.map((slide, i) => (
+                  <div className="pp-order__item" key={slide.key}>
+                    <span className="pp-order__index">{String(i + 1).padStart(2, '0')}</span>
+                    <div
+                      className="pp-order__thumb"
+                      onClick={() => {
+                        setSlideIdx(i)
+                        if (slide.kind === 'card') setZoomCard(slide.cardIdx)
+                        else setZoomImage(slide.url || null)
+                      }}
+                    >
+                      {slide.kind === 'card' ? (
+                        <div style={{ width: CARD_W * orderScale, height: CARD_H * orderScale, overflow: 'hidden' }}>
+                          <div style={{ transform: `scale(${orderScale})`, transformOrigin: 'top left' }}>{renderCard(cards[slide.cardIdx])}</div>
+                        </div>
+                      ) : <img src={slide.url} alt={slide.name} />}
+                    </div>
+                    <div className="pp-order__meta">
+                      <strong>{slide.kind === 'card' ? '生成图卡' : '上传图片'}</strong>
+                      <span>{slide.name}</span>
+                    </div>
+                    <Button size="small" icon={<UpOutlined />} disabled={i === 0} onClick={() => moveItem(i, i - 1)} aria-label={`上移${slide.name}`} />
+                    <Button size="small" icon={<DownOutlined />} disabled={i === slides.length - 1} onClick={() => moveItem(i, i + 1)} aria-label={`下移${slide.name}`} />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className={`card-studio__settings${generateCards ? '' : ' is-disabled'}`}>
               <div className="card-studio__setting">
                 <label>主题</label>
                 <div className="card-studio__themes">
                   {THEMES.map((t) => (
-                    <Button key={t.id} size="small" type={t.id === themeId ? 'primary' : 'default'} onClick={() => setThemeId(t.id)}>
+                    <Button key={t.id} size="small" type={t.id === themeId ? 'primary' : 'default'} onClick={() => onConfigChange({ theme: t.id })}>
                       <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />
                       {t.name}
                     </Button>
@@ -452,36 +576,26 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] })
               </div>
               <div className="card-studio__setting">
                 <label>封面副标题</label>
-                <Input size="small" value={coverSub} maxLength={40} onChange={(e) => setCoverSub(e.target.value)} placeholder="一句话钩子，可留空" />
+                <Input size="small" value={coverSub} maxLength={40} onChange={(e) => onConfigChange({ cover_sub: e.target.value })} placeholder="一句话钩子，可留空" />
               </div>
               <div className="card-studio__setting">
                 <label>署名</label>
-                <Input size="small" value={brand} onChange={(e) => setBrand(e.target.value)} />
+                <Input size="small" value={brand} onChange={(e) => onConfigChange({ brand: e.target.value })} />
               </div>
               <div className="card-studio__toggles">
-                <span>免责卡 <Switch size="small" checked={withDisclaimer} onChange={setWithDisclaimer} /></span>
-                <span>标签卡 <Switch size="small" checked={withTagsCard} onChange={setWithTagsCard} /></span>
+                <span>免责卡 <Switch size="small" checked={withDisclaimer} onChange={(v) => onConfigChange({ with_disclaimer: v })} /></span>
+                <span>标签卡 <Switch size="small" checked={withTagsCard} onChange={(v) => onConfigChange({ with_tags_card: v })} /></span>
               </div>
               <div className="card-studio__actions">
-                <Button size="small" type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={exportAll}>导出全部 PNG</Button>
+                <Button size="small" type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={exportAll}>导出图卡 PNG</Button>
                 <Button size="small" icon={<CopyOutlined />} onClick={copyBodyText}>复制文案</Button>
               </div>
             </div>
             <div className="card-studio__meta">
-              当前将生成 {cards.length} 张卡（小红书上限 18）· 3:4 · 导出 1240×1654 · 卡片文字来自左侧表单，点击缩略图可放大
+              {slides.length > 18 && <span className="is-warning">已超过小红书 18 张上限，请精简后再发布。</span>}
+              {slides.length <= 18 && `小红书上限 18 张 · 图卡 3:4（导出 1240×1654）· 图卡文字来自左侧表单`}
             </div>
-            <div className="card-studio__strip">
-              {cards.map((spec, i) => (
-                <div key={i} onClick={() => setZoomCard(i)} className="card-studio__thumb" title="点击放大预览">
-                  <div style={{ width: CARD_W * thumbScale, height: CARD_H * thumbScale, overflow: 'hidden' }}>
-                    <div style={{ transform: `scale(${thumbScale})`, transformOrigin: 'top left' }}>
-                      {renderCard(spec)}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-            {usingRealImages && <div className="pp-settings__note">当前预览显示已上传素材；图卡可单独导出后再上传。</div>}
+            {!generateCards && <div className="pp-settings__note">已关闭按正文生成图卡：上方设置暂不生效，轮播只使用上传图片。</div>}
           </div>
         )}
       </div>

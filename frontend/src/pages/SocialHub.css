@@ -482,9 +482,8 @@ body,
 .card-studio__toggles { display: flex; align-items: center; gap: 14px; align-self: end; color: #9ba8a1; font-size: 11px; }
 .card-studio__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; align-self: end; }
 .card-studio__meta { color: #7a8881; font-size: 10px; line-height: 1.6; }
-.card-studio__strip { display: flex; gap: 14px; overflow-x: auto; padding: 2px 2px 12px; }
-.card-studio__thumb { flex: 0 0 auto; overflow: hidden; border: 1px solid #2b3434; border-radius: 8px; cursor: zoom-in; transition: border-color .18s ease, transform .18s ease; }
-.card-studio__thumb:hover { border-color: #76c9a6; transform: translateY(-2px); }
+.card-studio__meta .is-warning { color: #eaa39e; }
+.card-studio__settings.is-disabled { opacity: .45; pointer-events: none; }
 
 @media (max-width: 1100px) {
   .card-studio__settings { grid-template-columns: 1fr; }
@@ -515,12 +514,14 @@ body,
 .pp-bar .ant-segmented-item-selected { background: #24332d; color: #b2ebd1; box-shadow: 0 0 0 1px rgb(122 221 184 / 15%); }
 .pp-bar .ant-segmented-item-label { min-height: 30px; line-height: 30px; padding-inline: 12px; }
 .pp-bar .ant-segmented-item-label .anticon { margin-right: 5px; }
+.pp-bar__switch { display: inline-flex; align-items: center; gap: 7px; color: #aebbb4; font-size: 11px; }
 .pp-bar__hint { color: #75837c; font-size: 10px; line-height: 1.5; }
 .pp-frame { display: flex; overflow: hidden; border: 1px solid #2b3434; border-radius: 12px; background: #111719; }
 .pp-frame--mobile { flex-direction: column; width: min(100%, 330px); margin: 0 auto; }
 .pp-frame--desktop { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); align-items: stretch; width: 100%; }
 .pp-gallery { display: flex; min-width: 0; flex-direction: column; background: #0b0f10; }
 .pp-gallery__viewport { position: relative; width: 100%; aspect-ratio: 3 / 4; overflow: hidden; background: #0b0f10; }
+.pp-gallery__empty { display: grid; width: 100%; height: 100%; padding: 20px; place-items: center; color: #76847d; font-size: 11px; text-align: center; }
 .pp-frame--desktop .pp-gallery { justify-content: center; padding: 12px; }
 .pp-frame--desktop .pp-gallery__viewport { width: 100%; max-width: 300px; margin: 0 auto; border-radius: 6px; }
 .pp-gallery__track { display: flex; width: 100%; height: 100%; transition: transform .28s ease; }
@@ -550,6 +551,20 @@ body,
 .pp-settings__body { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
 .pp-settings__note { color: #7a8881; font-size: 10px; }
 .pp-export-layer { position: fixed; top: 0; left: -20000px; pointer-events: none; }
+.pp-order { padding: 12px; border: 1px solid #293432; border-radius: 10px; background: #121819; }
+.pp-order__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.pp-order__head strong { color: #d4ddd7; font-size: 11px; }
+.pp-order__head span { color: #75837c; font-size: 10px; }
+.pp-order__empty { color: #75837c; font-size: 10px; }
+.pp-order__list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; }
+.pp-order__item { display: grid; grid-template-columns: 20px 56px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid #293432; border-radius: 8px; background: #161e1d; }
+.pp-order__index { color: #6f7e77; font-size: 10px; font-family: 'SF Mono', Menlo, Consolas, monospace; }
+.pp-order__thumb { width: 56px; height: 74px; overflow: hidden; border-radius: 4px; background: #0b0f10; cursor: zoom-in; }
+.pp-order__thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pp-order__meta { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.pp-order__meta strong { color: #c5d0ca; font-size: 10px; font-weight: 600; }
+.pp-order__meta span { overflow: hidden; color: #7d8b84; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.pp-order__item .ant-btn { padding-inline: 6px; }
 .unified-editor .editor-fields { padding: 4px 0 18px; }
 .editor-media-field { padding: 14px; border: 1px solid #293432; border-radius: 10px; background: #121819; }
 .editor-media-uploader.ant-upload-wrapper .ant-upload-drag { min-height: 118px; border-color: #354541; border-radius: 9px; background: #151d1d; }

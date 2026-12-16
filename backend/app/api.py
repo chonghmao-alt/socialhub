@@ -118,6 +118,29 @@ def _serialize_media_assets(note_type: str, assets: List['MediaAssetIn']) -> str
     return json.dumps(normalized, ensure_ascii=False)
 
 
+_CARD_THEMES = {'midnight', 'ledger', 'ink'}
+
+
+def _serialize_card_config(config: Optional[dict]) -> Optional[str]:
+    """图卡/排版配置：字段白名单 + 长度限制，避免任意结构入库。"""
+    if config is None:
+        return None
+    order = config.get('order')
+    if not isinstance(order, list):
+        order = []
+    order = [item for item in order if isinstance(item, str) and len(item) <= 160][:40]
+    normalized = {
+        'generate_cards': bool(config.get('generate_cards', True)),
+        'theme': config.get('theme') if config.get('theme') in _CARD_THEMES else 'midnight',
+        'cover_sub': str(config.get('cover_sub') or '')[:40],
+        'brand': str(config.get('brand') or '')[:120],
+        'with_disclaimer': bool(config.get('with_disclaimer', True)),
+        'with_tags_card': bool(config.get('with_tags_card', True)),
+        'order': order,
+    }
+    return json.dumps(normalized, ensure_ascii=False)
+
+
 def _cleanup_unreferenced_media(db: Session, media_ids: set[str]) -> None:
     if not media_ids:
         return
@@ -235,6 +258,7 @@ class PostIn(BaseModel):
     body: str = ''
     tags: List[str] = Field(default_factory=list)
     media_assets: List[MediaAssetIn] = Field(default_factory=list)
+    card_config: Optional[dict] = None
     cover_note: Optional[str] = None
     pillar: Optional[str] = None
     status: Optional[str] = None
@@ -580,9 +604,10 @@ async def create_post(payload: PostIn, db: Session = Depends(get_db)):
     persona = db.query(SocialPersona).get(payload.persona_id)
     if not persona:
         raise HTTPException(404, '人设不存在')
-    data = payload.model_dump(exclude={'tags', 'media_assets'})
+    data = payload.model_dump(exclude={'tags', 'media_assets', 'card_config'})
     data['tags'] = json.dumps(payload.tags, ensure_ascii=False)
     data['media_assets'] = _serialize_media_assets(payload.note_type, payload.media_assets)
+    data['card_config'] = _serialize_card_config(payload.card_config)
     post = SocialPost(**data)
     post.taboo_hits = json.dumps(
         _check_taboo(persona, post.title, post.body), ensure_ascii=False,
@@ -605,9 +630,10 @@ async def update_post(post_id: int, payload: PostIn, db: Session = Depends(get_d
     persona = db.query(SocialPersona).get(payload.persona_id)
     if not persona:
         raise HTTPException(404, '人设不存在')
-    data = payload.model_dump(exclude={'tags', 'media_assets'})
+    data = payload.model_dump(exclude={'tags', 'media_assets', 'card_config'})
     data['tags'] = json.dumps(payload.tags, ensure_ascii=False)
     data['media_assets'] = _serialize_media_assets(payload.note_type, payload.media_assets)
+    data['card_config'] = _serialize_card_config(payload.card_config)
     for k, v in data.items():
         if v is not None:
             setattr(post, k, v)
