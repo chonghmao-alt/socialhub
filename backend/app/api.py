@@ -67,6 +67,26 @@ MEDIA_EXTENSIONS = {
 }
 
 
+def _detect_media_format(data: bytes) -> Optional[tuple[str, str, str]]:
+    """Return canonical extension/type/MIME from file signature, not its filename."""
+    if data.startswith(b'\xff\xd8\xff'):
+        return '.jpg', 'image', 'image/jpeg'
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return '.png', 'image', 'image/png'
+    if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+        return '.webp', 'image', 'image/webp'
+    if data[4:8] == b'ftyp':
+        brand = data[8:12]
+        if brand == b'qt  ':
+            return '.mov', 'video', 'video/quicktime'
+        if brand in {b'avif', b'avis', b'heic', b'heix', b'hevc', b'hevx', b'mif1', b'msf1'}:
+            return None
+        return '.mp4', 'video', 'video/mp4'
+    if data.startswith(b'\x1a\x45\xdf\xa3'):
+        return '.webm', 'video', 'video/webm'
+    return None
+
+
 def _media_path(media_id: str) -> Optional[pathlib.Path]:
     if not re.fullmatch(r'[0-9a-f]{32}', media_id):
         return None
@@ -462,47 +482,49 @@ async def seed_persona_templates(db: Session = Depends(get_db)):
 
 @router.post('/media', dependencies=[Depends(require_admin)])
 async def upload_media(file: UploadFile = File(...)):
-    """上传单张图片或视频素材，按内容签名和大小限制校验。"""
-    extension = pathlib.Path(file.filename or '').suffix.lower()
-    media_info = MEDIA_EXTENSIONS.get(extension)
-    if not media_info:
-        raise HTTPException(415, '仅支持 JPG、PNG、WebP 图片及 MP4、MOV、WebM 视频')
-    media_type, mime_type = media_info
-    max_bytes = VIDEO_MAX_BYTES if media_type == 'video' else IMAGE_MAX_BYTES
+    """上传单张图片或视频素材，按实际文件签名判断格式。"""
+    original_name = pathlib.Path(file.filename or 'media').name[:255]
+    declared_extension = pathlib.Path(original_name).suffix.lower()
+    if declared_extension not in MEDIA_EXTENSIONS:
+        raise HTTPException(415, f'文件“{original_name}”的扩展名不受支持，请使用 JPG、PNG、WebP 图片或 MP4、MOV、WebM 视频')
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     media_id = uuid.uuid4().hex
-    destination = MEDIA_DIR / f'{media_id}{extension}'
+    temporary = MEDIA_DIR / f'{media_id}.upload'
     total = 0
     prefix = bytearray()
     try:
-        with destination.open('wb') as output:
+        with temporary.open('wb') as output:
             while chunk := await file.read(1024 * 1024):
                 total += len(chunk)
-                if total > max_bytes:
-                    raise HTTPException(413, f'文件过大，单个{("视频" if media_type == "video" else "图片")}上限 {max_bytes // (1024 * 1024)} MB')
-                if len(prefix) < 16:
-                    prefix.extend(chunk[:16 - len(prefix)])
+                if total > VIDEO_MAX_BYTES:
+                    raise HTTPException(413, f'文件“{original_name}”超过 300 MB 上限')
+                if len(prefix) < 32:
+                    prefix.extend(chunk[:32 - len(prefix)])
                 output.write(chunk)
-        data = bytes(prefix)
-        valid = (
-            (extension in {'.jpg', '.jpeg'} and data.startswith(b'\xff\xd8\xff'))
-            or (extension == '.png' and data.startswith(b'\x89PNG\r\n\x1a\n'))
-            or (extension == '.webp' and data.startswith(b'RIFF') and data[8:12] == b'WEBP')
-            or (extension in {'.mp4', '.mov'} and data[4:8] == b'ftyp')
-            or (extension == '.webm' and data.startswith(b'\x1a\x45\xdf\xa3'))
-        )
-        if not valid:
-            raise HTTPException(415, '文件内容与扩展名不匹配或文件已损坏')
+        detected = _detect_media_format(bytes(prefix))
+        if detected is None:
+            raise HTTPException(
+                415,
+                f'文件“{original_name}”内容格式无法识别。可能是扩展名与实际格式不符、HEIC/AVIF 等暂不支持的格式，或文件已损坏；请另存为 JPG、PNG 或 WebP 后重试。',
+            )
+        extension, media_type, mime_type = detected
+        max_bytes = VIDEO_MAX_BYTES if media_type == 'video' else IMAGE_MAX_BYTES
+        if total > max_bytes:
+            raise HTTPException(413, f'文件“{original_name}”超过单个{("视频" if media_type == "video" else "图片")}上限 {max_bytes // (1024 * 1024)} MB')
+        destination = MEDIA_DIR / f'{media_id}{extension}'
+        temporary.replace(destination)
     except Exception:
-        destination.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
         raise
     finally:
         await file.close()
+    if declared_extension != extension:
+        logger.info('media extension normalized: name=%s declared=%s detected=%s', original_name, declared_extension, extension)
     return {
         'success': True,
         'data': {
             'id': media_id,
-            'name': pathlib.Path(file.filename or 'media').name[:255],
+            'name': original_name,
             'media_type': media_type,
             'mime_type': mime_type,
             'size': total,

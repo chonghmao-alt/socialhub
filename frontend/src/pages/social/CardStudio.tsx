@@ -1,21 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { toPng } from 'html-to-image'
-import {
-  Alert,
-  Button,
-  Card,
-  Input,
-  Select,
-  Space,
-  Switch,
-  Tag,
-  Typography,
-  message,
-} from 'antd'
-import { CopyOutlined, DownloadOutlined, PictureOutlined } from '@ant-design/icons'
-
-const { Title, Text } = Typography
-const { TextArea } = Input
+import { Button, Input, Segmented, Switch, message } from 'antd'
+import { CopyOutlined, DesktopOutlined, DownloadOutlined, LeftOutlined, MobileOutlined, RightOutlined, SettingOutlined } from '@ant-design/icons'
 
 // ==================== 类型（与 SocialHub 共用结构） ====================
 
@@ -237,44 +223,97 @@ const CardView: React.FC<{
   )
 }
 
-// ==================== 主组件 ====================
+// ==================== 主组件：发布效果预览 ====================
+// 手机 = 图文上下，电脑 = 图文左右；只模拟布局与交互，不仿平台 UI 外壳。
+
+export interface PreviewImage {
+  key: string
+  url: string
+  name: string
+}
 
 interface CardStudioProps {
   personas: PersonaLite[]
   value: { persona_id: number; title: string; body: string; tags: string[] }
-  onChange: (value: Partial<CardStudioProps['value']>) => void
+  images?: PreviewImage[]
 }
 
-const CardStudio: React.FC<CardStudioProps> = ({ personas, value, onChange }) => {
+type Device = 'mobile' | 'desktop'
+type Slide =
+  | { key: string; kind: 'card'; cardIdx: number }
+  | { key: string; kind: 'image'; url: string; name: string }
+
+const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [] }) => {
   const [coverSub, setCoverSub] = useState('')
   const [brand, setBrand] = useState('Founder of OptionsOnSpot')
   const [themeId, setThemeId] = useState('midnight')
   const [withDisclaimer, setWithDisclaimer] = useState(true)
   const [withTagsCard, setWithTagsCard] = useState(true)
   const [exporting, setExporting] = useState(false)
-  const [zoomIdx, setZoomIdx] = useState<number | null>(null)
+  const [zoomCard, setZoomCard] = useState<number | null>(null)
+  const [zoomImage, setZoomImage] = useState<string | null>(null)
+  const [device, setDevice] = useState<Device>('mobile')
+  const [slideIdx, setSlideIdx] = useState(0)
+  const [expanded, setExpanded] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [stageWidth, setStageWidth] = useState(300)
 
   const cardRefs = useRef<(HTMLDivElement | null)[]>([])
-  const personaId = value.persona_id
-  const coverTitle = value.title
-  const body = value.body
-  const tags = value.tags
-  const tagsText = tags.join(' ')
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const touchX = useRef<number | null>(null)
+
+  const { persona_id: personaId, title, body, tags } = value
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
 
   const cards = useMemo<CardSpec[]>(() => {
-    const list: CardSpec[] = [{ kind: 'cover', text: coverTitle || '标题待填写' }]
+    const list: CardSpec[] = [{ kind: 'cover', text: title || '标题待填写' }]
     splitBody(body).forEach((text, i) => list.push({ kind: 'content', index: i, text }))
     if (withTagsCard && tags.length > 0) list.push({ kind: 'tags' })
     if (withDisclaimer) list.push({ kind: 'disclaimer' })
     return list
-  }, [coverTitle, body, tags, withTagsCard, withDisclaimer])
+  }, [title, body, tags, withTagsCard, withDisclaimer])
 
+  const slides = useMemo<Slide[]>(
+    () => images.length
+      ? images.map((img) => ({ key: `img-${img.key}`, kind: 'image' as const, url: img.url, name: img.name }))
+      : cards.map((_, i) => ({ key: `card-${i}`, kind: 'card' as const, cardIdx: i })),
+    [images, cards],
+  )
+  const activeIdx = Math.min(slideIdx, Math.max(slides.length - 1, 0))
+  const activeSlide = slides[activeIdx]
+  const usingRealImages = images.length > 0
+
+  useEffect(() => { setSlideIdx(0) }, [slides.length])
+
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width
+      if (width) setStageWidth(width)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [device])
+
+  const cardScale = stageWidth / CARD_W
   const personaName = persona?.name ?? '未选人设'
   const disclaimer = persona?.disclaimer ?? '仅为个人记录，不构成投资建议。'
-
   const fileNameBase = (personaName || 'cards').replace(/[^\w\u4e00-\u9fff-]+/g, '_')
+
+  const renderCard = (spec: CardSpec) => (
+    <CardView
+      spec={spec}
+      total={cards.length}
+      theme={theme}
+      personaName={personaName}
+      brand={brand}
+      coverSub={coverSub}
+      tags={tags}
+      disclaimer={disclaimer}
+    />
+  )
 
   const exportOne = async (idx: number) => {
     const node = cardRefs.current[idx]
@@ -306,171 +345,158 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, onChange }) =>
   }
 
   const copyBodyText = () => {
-    const text = `${coverTitle}\n\n${body}${tags.length ? `\n\n${tags.map((t) => `#${t}`).join(' ')}` : ''}`
+    const text = `${title}\n\n${body}${tags.length ? `\n\n${tags.map((t) => `#${t}`).join(' ')}` : ''}`
     navigator.clipboard
       .writeText(text)
       .then(() => message.success('已复制标题+正文+标签'))
       .catch(() => message.error('复制失败'))
   }
 
+  const go = (delta: number) => setSlideIdx((i) => Math.max(0, Math.min(slides.length - 1, i + delta)))
   const thumbScale = 0.42
   const zoomScale = 0.72
 
   return (
-    <div className="card-studio" style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-      {/* 左：编辑区 */}
-      <Card className="card-studio__controls" size="small" style={{ width: 400, flexShrink: 0 }}>
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          <div>
-            <Text strong>人设</Text>
-            <Select
-              style={{ width: '100%', marginTop: 4 }}
-              value={personaId}
-              onChange={(nextId) => onChange({ persona_id: nextId })}
-              options={personas.map((p) => ({ label: p.name, value: p.id }))}
-              placeholder="选择人设"
-            />
-          </div>
-          <div>
-            <Text strong>封面标题（大字）</Text>
-            <Input
-              style={{ marginTop: 4 }}
-              value={coverTitle}
-              maxLength={20}
-              onChange={(e) => onChange({ title: e.target.value })}
-              placeholder="如：灯下码农札记，今天开更"
-            />
-          </div>
-          <div>
-            <Text strong>封面副标题</Text>
-            <Input
-              style={{ marginTop: 4 }}
-              value={coverSub}
-              maxLength={40}
-              onChange={(e) => setCoverSub(e.target.value)}
-              placeholder="一句话钩子，可留空"
-            />
-          </div>
-          <div>
-            <Text strong>正文（空行分段，自动分卡）</Text>
-            <TextArea
-              style={{ marginTop: 4 }}
-              rows={9}
-              value={body}
-              onChange={(e) => onChange({ body: e.target.value })}
-              placeholder={'第一段会进第 1 张内容卡\n\n空行开启下一张卡\n\n长段会按句号自动拆分'}
-            />
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              当前将生成 {cards.length} 张卡（小红书上限 18）
-            </Text>
-          </div>
-          <div>
-            <Text strong>标签（空格或逗号分隔）</Text>
-            <Input
-              style={{ marginTop: 4 }}
-              value={tagsText}
-              onChange={(e) => onChange({ tags: e.target.value.split(/[\s,，#]+/).map((tag) => tag.trim()).filter(Boolean) })}
-              placeholder="期权 被动收入 记账"
-            />
-          </div>
-          <div>
-            <Text strong>署名（页脚品牌行）</Text>
-            <Input style={{ marginTop: 4 }} value={brand} onChange={(e) => setBrand(e.target.value)} />
-          </div>
-          <div>
-            <Text strong>主题</Text>
-            <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-              {THEMES.map((t) => (
-                <Button
-                  key={t.id}
-                  size="small"
-                  type={t.id === themeId ? 'primary' : 'default'}
-                  onClick={() => setThemeId(t.id)}
-                >
-                  <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />
-                  {t.name}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <Space split="：" style={{ fontSize: 13 }}>
-            <span>
-              免责卡 <Switch size="small" checked={withDisclaimer} onChange={setWithDisclaimer} />
-            </span>
-            <span>
-              标签卡 <Switch size="small" checked={withTagsCard} onChange={setWithTagsCard} />
-            </span>
-          </Space>
-          <Space wrap>
-            <Button type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={exportAll}>
-              导出全部 PNG
-            </Button>
-            <Button icon={<CopyOutlined />} onClick={copyBodyText}>
-              复制文案
-            </Button>
-          </Space>
-          <Alert
-            type="info"
-            showIcon
-            message="图卡是草稿的另一种编辑视图：导出 PNG 后前往小红书上传，再复制文案并人工发布；发布后回内容库登记"
-            style={{ fontSize: 12 }}
-          />
-        </Space>
-      </Card>
+    <div className="publish-preview">
+      <div className="pp-bar">
+        <Segmented
+          value={device}
+          onChange={(v) => setDevice(v as Device)}
+          options={[
+            { label: <span><MobileOutlined /> 手机视图</span>, value: 'mobile' },
+            { label: <span><DesktopOutlined /> 电脑视图</span>, value: 'desktop' },
+          ]}
+        />
+        <span className="pp-bar__hint">{usingRealImages ? '图片为已上传素材' : '图片为将导出的图卡'} · 布局示意，非平台 UI 复刻</span>
+      </div>
 
-      {/* 右：预览区 */}
-      <div className="card-studio__preview-wrap" style={{ flex: 1, minWidth: 0 }}>
-        <Card
-          className="card-studio__preview"
-          size="small"
-          title={
-            <Space>
-              <PictureOutlined />
-              <span>图卡预览（{cards.length} 张 · 3:4 · 导出 1240×1654）</span>
-            </Space>
-          }
-        >
+      <div className={`pp-frame pp-frame--${device}`}>
+        <div className="pp-gallery">
           <div
-            style={{
-              display: 'flex',
-              gap: 18,
-              overflowX: 'auto',
-              paddingBottom: 12,
+            className="pp-gallery__viewport"
+            ref={viewportRef}
+            onTouchStart={(e) => { touchX.current = e.touches[0].clientX }}
+            onTouchEnd={(e) => {
+              if (touchX.current === null) return
+              const delta = e.changedTouches[0].clientX - touchX.current
+              touchX.current = null
+              if (Math.abs(delta) > 40) go(delta < 0 ? 1 : -1)
             }}
           >
-            {cards.map((spec, i) => (
-              <div
-                key={i}
-                onClick={() => setZoomIdx(i)}
-                style={{ cursor: 'zoom-in', flexShrink: 0 }}
-                title="点击放大预览"
-              >
-                <div style={{ width: CARD_W * thumbScale, height: CARD_H * thumbScale, overflow: 'hidden' }}>
-                  <div style={{ transform: `scale(${thumbScale})`, transformOrigin: 'top left' }}>
-                    <div ref={(el) => { cardRefs.current[i] = el }}>
-                      <CardView
-                        spec={spec}
-                        total={cards.length}
-                        theme={theme}
-                        personaName={personaName}
-                        brand={brand}
-                        coverSub={coverSub}
-                        tags={tags}
-                        disclaimer={disclaimer}
-                      />
+            <div className="pp-gallery__track" style={{ transform: `translateX(-${activeIdx * 100}%)` }}>
+              {slides.map((slide) => (
+                <div
+                  key={slide.key}
+                  className="pp-gallery__slide"
+                  onClick={() => {
+                    const current = slides[activeIdx]
+                    if (current?.kind === 'card') setZoomCard(current.cardIdx)
+                    else if (current?.kind === 'image') setZoomImage(current.url)
+                  }}
+                  title="点击放大"
+                >
+                  {slide.kind === 'card' ? (
+                    <div className="pp-gallery__scaler" style={{ transform: `scale(${cardScale})` }}>
+                      {renderCard(cards[slide.cardIdx])}
+                    </div>
+                  ) : (
+                    <img className="pp-gallery__image" src={slide.url} alt={slide.name} />
+                  )}
+                </div>
+              ))}
+            </div>
+            {slides.length > 1 && (
+              <>
+                <button className="pp-gallery__arrow is-prev" disabled={activeIdx === 0} onClick={() => go(-1)} aria-label="上一张"><LeftOutlined /></button>
+                <button className="pp-gallery__arrow is-next" disabled={activeIdx === slides.length - 1} onClick={() => go(1)} aria-label="下一张"><RightOutlined /></button>
+                <span className="pp-gallery__counter">{activeIdx + 1} / {slides.length}</span>
+              </>
+            )}
+          </div>
+          {slides.length > 1 && (
+            <div className="pp-gallery__dots">
+              {slides.map((slide, i) => (
+                <button key={slide.key} className={i === activeIdx ? 'is-active' : ''} onClick={() => setSlideIdx(i)} aria-label={`第 ${i + 1} 张`} />
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="pp-copy">
+          <h3 className="pp-copy__title">{title || '标题待填写'}</h3>
+          <p className={`pp-copy__body${expanded ? '' : ' is-clamped'}`}>{body || '写下正文后，这里会显示发布后的文案。'}</p>
+          {body.length > 120 && (
+            <button className="pp-copy__more" onClick={() => setExpanded((v) => !v)}>{expanded ? '收起' : '展开'}</button>
+          )}
+          {tags.length > 0 && <div className="pp-copy__tags">{tags.map((tag) => <span key={tag}>#{tag}</span>)}</div>}
+        </div>
+      </div>
+
+      <div className="pp-settings">
+        <button className="pp-settings__toggle" onClick={() => setSettingsOpen((v) => !v)}>
+          <SettingOutlined /> 配图设置与导出 <span>{settingsOpen ? '收起' : '展开'}</span>
+        </button>
+        {settingsOpen && (
+          <div className="pp-settings__body">
+            <div className="card-studio__settings">
+              <div className="card-studio__setting">
+                <label>主题</label>
+                <div className="card-studio__themes">
+                  {THEMES.map((t) => (
+                    <Button key={t.id} size="small" type={t.id === themeId ? 'primary' : 'default'} onClick={() => setThemeId(t.id)}>
+                      <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />
+                      {t.name}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <div className="card-studio__setting">
+                <label>封面副标题</label>
+                <Input size="small" value={coverSub} maxLength={40} onChange={(e) => setCoverSub(e.target.value)} placeholder="一句话钩子，可留空" />
+              </div>
+              <div className="card-studio__setting">
+                <label>署名</label>
+                <Input size="small" value={brand} onChange={(e) => setBrand(e.target.value)} />
+              </div>
+              <div className="card-studio__toggles">
+                <span>免责卡 <Switch size="small" checked={withDisclaimer} onChange={setWithDisclaimer} /></span>
+                <span>标签卡 <Switch size="small" checked={withTagsCard} onChange={setWithTagsCard} /></span>
+              </div>
+              <div className="card-studio__actions">
+                <Button size="small" type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={exportAll}>导出全部 PNG</Button>
+                <Button size="small" icon={<CopyOutlined />} onClick={copyBodyText}>复制文案</Button>
+              </div>
+            </div>
+            <div className="card-studio__meta">
+              当前将生成 {cards.length} 张卡（小红书上限 18）· 3:4 · 导出 1240×1654 · 卡片文字来自左侧表单，点击缩略图可放大
+            </div>
+            <div className="card-studio__strip">
+              {cards.map((spec, i) => (
+                <div key={i} onClick={() => setZoomCard(i)} className="card-studio__thumb" title="点击放大预览">
+                  <div style={{ width: CARD_W * thumbScale, height: CARD_H * thumbScale, overflow: 'hidden' }}>
+                    <div style={{ transform: `scale(${thumbScale})`, transformOrigin: 'top left' }}>
+                      {renderCard(spec)}
                     </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
+            {usingRealImages && <div className="pp-settings__note">当前预览显示已上传素材；图卡可单独导出后再上传。</div>}
           </div>
-        </Card>
+        )}
+      </div>
+
+      {/* 导出用离屏卡片层：保证任何素材状态下 toPng 都有原始 620×827 节点 */}
+      <div className="pp-export-layer" aria-hidden="true">
+        {cards.map((spec, i) => (
+          <div key={i} ref={(el) => { cardRefs.current[i] = el }}>{renderCard(spec)}</div>
+        ))}
       </div>
 
       {/* 放大预览弹层 */}
-      {zoomIdx !== null && cards[zoomIdx] && (
+      {(zoomCard !== null || zoomImage) && (
         <div
-          onClick={() => setZoomIdx(null)}
+          onClick={() => { setZoomCard(null); setZoomImage(null) }}
           style={{
             position: 'fixed',
             inset: 0,
@@ -483,32 +509,23 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, onChange }) =>
             gap: 16,
           }}
         >
-          <div style={{ width: CARD_W * zoomScale, height: CARD_H * zoomScale, overflow: 'hidden' }}>
-            <div style={{ transform: `scale(${zoomScale})`, transformOrigin: 'top left' }}>
-              <CardView
-                spec={cards[zoomIdx]}
-                total={cards.length}
-                theme={theme}
-                personaName={personaName}
-                brand={brand}
-                coverSub={coverSub}
-                tags={tags}
-                disclaimer={disclaimer}
-              />
+          {zoomCard !== null && cards[zoomCard] ? (
+            <div style={{ width: CARD_W * zoomScale, height: CARD_H * zoomScale, overflow: 'hidden' }}>
+              <div style={{ transform: `scale(${zoomScale})`, transformOrigin: 'top left' }}>
+                {renderCard(cards[zoomCard])}
+              </div>
             </div>
+          ) : (
+            <img src={zoomImage || ''} alt="素材预览" style={{ maxWidth: '80vw', maxHeight: '75vh', objectFit: 'contain' }} />
+          )}
+          <div style={{ display: 'flex', gap: 10 }}>
+            {zoomCard !== null && (
+              <Button icon={<DownloadOutlined />} onClick={(e) => { e.stopPropagation(); exportOne(zoomCard) }}>
+                导出第 {zoomCard + 1} 张
+              </Button>
+            )}
+            <Button onClick={() => { setZoomCard(null); setZoomImage(null) }}>关闭</Button>
           </div>
-          <Space>
-            <Button
-              icon={<DownloadOutlined />}
-              onClick={(e) => {
-                e.stopPropagation()
-                exportOne(zoomIdx)
-              }}
-            >
-              导出第 {zoomIdx + 1} 张
-            </Button>
-            <Button onClick={() => setZoomIdx(null)}>关闭</Button>
-          </Space>
         </div>
       )}
     </div>
