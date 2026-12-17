@@ -22,6 +22,7 @@ import {
   Typography,
   Upload,
 } from 'antd'
+import type { InputRef } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
 import CardStudio, { DEFAULT_CARD_CONFIG, normalizeCardConfig, THEMES, type CardConfig } from './social/CardStudio'
@@ -538,18 +539,31 @@ const SocialHub: React.FC = () => {
         pillar: postDrawer.pillar,
         plan_item_id: postDrawer.plan_item_id,
       }
+      let savedId = postDrawer.id
+      let savedVersion = postDrawer.version
       if (postDrawer.id) {
-        await api(`/api/social/posts/${postDrawer.id}`, {
+        const res = await api<{ data?: { version?: number } }>(`/api/social/posts/${postDrawer.id}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
         })
+        savedVersion = res.data?.version ?? postDrawer.version
       } else {
-        await api('/api/social/posts', { method: 'POST', body: JSON.stringify(payload) })
+        const res = await api<{ data?: { id?: number; version?: number } }>('/api/social/posts', { method: 'POST', body: JSON.stringify(payload) })
+        savedId = res.data?.id ?? savedId
+        savedVersion = res.data?.version ?? postDrawer.version
       }
+      // 保存后留在编辑器继续改：回填 id/版本/已上传素材，并把基线快照刷新为已保存状态
       message.success('已保存')
+      const nextDrawer = {
+        ...postDrawer,
+        id: savedId,
+        version: savedVersion,
+        media_assets: [...(postDrawer.media_assets || []), ...uploaded],
+        card_config: payload.card_config,
+      }
       setPendingMedia([])
-      initialPostSnapshot.current = ''
-      setPostDrawer(null)
+      initialPostSnapshot.current = snapshotPost(nextDrawer)
+      setPostDrawer(nextDrawer)
       loadAll()
     } catch (e) {
       await Promise.all(uploaded.map((asset) => api(`/api/social/media/${asset.id}`, { method: 'DELETE' }).catch(() => undefined)))
@@ -1393,6 +1407,85 @@ const SocialHub: React.FC = () => {
   const liveTabooHits = editingPersona?.taboo_words.filter((word) =>
     `${postDrawer?.title || ''} ${postDrawer?.body || ''}`.toLowerCase().includes(word.toLowerCase()),
   ) ?? []
+  const tabooCursor = useRef<Record<string, number>>({})
+
+  // 点击命中词：在标题/正文中定位该词，选中并滚动到可见；连续点击在多处出现间循环
+  const focusTabooWord = (word: string) => {
+    if (!postDrawer) return
+    const title = postDrawer.title || ''
+    const body = postDrawer.body || ''
+    const lower = word.toLowerCase()
+    const start = tabooCursor.current[word] ?? 0
+    let field: 'title' | 'body' = 'title'
+    let index = title.toLowerCase().indexOf(lower, Math.min(start, title.length))
+    if (index === -1) index = title.toLowerCase().indexOf(lower)
+    if (index === -1) {
+      field = 'body'
+      index = body.toLowerCase().indexOf(lower, Math.max(0, start - title.length - 1))
+      if (index === -1) index = body.toLowerCase().indexOf(lower)
+    }
+    if (index === -1) return
+    const input = document.querySelector(
+      field === 'title' ? '.editor-fields input.ant-input' : '.editor-fields textarea.editor-body-input',
+    ) as HTMLInputElement | HTMLTextAreaElement | null
+    if (!input) return
+    input.focus()
+    input.setSelectionRange(index, index + word.length)
+    tabooCursor.current[word] = field === 'title' ? index + 1 : title.length + 1 + index + 1
+  }
+
+  const renderTabooHits = () => liveTabooHits.map((word) => (
+    <button key={word} type="button" className="taboo-hit" title="点击定位到该词" onClick={() => focusTabooWord(word)}>{word}</button>
+  ))
+
+  // 输入框内原位标记：textarea 无法渲染彩色文字，在其下方叠一层高亮层。
+  // 命中词只画双下划线（文字仍由输入框层显示）；高亮层的字体排版逐项复制输入框的计算样式，保证线落在词的正下方
+  const titleInputRef = useRef<InputRef | null>(null)
+  const titleBackdropRef = useRef<HTMLDivElement | null>(null)
+  const bodyTextareaRef = useRef<{ resizableTextArea?: { textArea: HTMLTextAreaElement } | null; nativeElement?: HTMLTextAreaElement | null } | null>(null)
+  const bodyBackdropRef = useRef<HTMLDivElement | null>(null)
+
+  const syncBackdropStyle = (source: HTMLElement | null | undefined, backdrop: HTMLDivElement | null) => {
+    try {
+      if (!(source instanceof HTMLElement) || !(backdrop instanceof HTMLElement)) return
+      const style = backdrop.style
+      const computed = getComputedStyle(source)
+      for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'padding', 'borderWidth', 'boxSizing', 'whiteSpace', 'wordBreak', 'overflowWrap', 'tabSize'] as const) {
+        ;(style as unknown as Record<string, string>)[key] = computed[key]
+      }
+    } catch {
+      /* 样式同步失败不影响编辑 */
+    }
+  }
+
+  const syncBackdrops = () => {
+    if (titleInputRef.current && titleBackdropRef.current) {
+      syncBackdropStyle(titleInputRef.current.input || null, titleBackdropRef.current)
+    }
+    const bodyEl = bodyTextareaRef.current?.resizableTextArea?.textArea || bodyTextareaRef.current?.nativeElement || null
+    if (bodyEl && bodyBackdropRef.current) {
+      syncBackdropStyle(bodyEl, bodyBackdropRef.current)
+      bodyBackdropRef.current.scrollTop = bodyEl.scrollTop
+      bodyBackdropRef.current.scrollLeft = bodyEl.scrollLeft
+    }
+  }
+  useEffect(() => {
+    try { syncBackdrops() } catch { /* ignore */ }
+    // Drawer 内容懒挂载：挂载完成后再校准一次
+    requestAnimationFrame(() => { try { syncBackdrops() } catch { /* ignore */ } })
+    // 字体加载完成后字宽可能变化，再校准一次
+    document.fonts?.ready.then(() => { try { syncBackdrops() } catch { /* ignore */ } }).catch(() => undefined)
+  }, [postDrawer?.body, postDrawer?.title, liveTabooHits.join('|'), postDrawer?.note_type, isXhsNote])
+
+  const renderHighlightedText = (text: string) => {
+    const words = [...liveTabooHits].sort((a, b) => b.length - a.length)
+    if (!words.length) return text
+    return text.split(new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')).map((part, i) => (
+      words.some((w) => w.toLowerCase() === part.toLowerCase())
+        ? <mark key={i} className="taboo-mark">{part}</mark>
+        : <React.Fragment key={i}>{part}</React.Fragment>
+    ))
+  }
 
   return (
     <div className="studio-shell">
@@ -2005,8 +2098,8 @@ const SocialHub: React.FC = () => {
                   value={postDrawer.note_type || 'image_text'}
                   onChange={(value) => changeNoteType(value as NoteType)}
                   options={[
-                    { label: <span><VideoCameraOutlined /> 上传视频</span>, value: 'video' },
                     { label: <span><FileImageOutlined /> 上传图文</span>, value: 'image_text' },
+                    { label: <span><VideoCameraOutlined /> 上传视频</span>, value: 'video' },
                     { label: <span><FileTextOutlined /> 写长文</span>, value: 'long_text' },
                   ]}
                 />
@@ -2014,12 +2107,26 @@ const SocialHub: React.FC = () => {
               <p>{!isXhsNote ? '编辑常规社交帖子，保存后可复制文案并在对应平台发布。' : postDrawer.note_type === 'video' ? '上传视频素材，填写标题和描述；发布仍需前往小红书手动完成。' : postDrawer.note_type === 'long_text' ? '撰写长篇内容，可附图片；长文暂不提供图卡拆分导出。' : '在左侧填写内容，右侧可切换手机（图文上下）/ 电脑（图文左右）视图。'}</p>
             </div>
 
-            {liveTabooHits.length > 0 && <Alert type="error" showIcon message={`检测到可能的红线词：${liveTabooHits.join('、')}`} description="调整内容后再保存；发布前服务端仍会执行最终校验。" />}
+            {liveTabooHits.length > 0 && <Alert type="error" showIcon message={<span>检测到可能的红线词（点击词可直接定位）：{renderTabooHits()}</span>} description="调整内容后再保存；发布前服务端仍会执行最终校验。" />}
 
             <div className="editor-layout">
               <section className="editor-fields">
                 <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={changeEditorPersona} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>
-                <div className="editor-field"><label>标题 <span>{isXhsNote ? '小红书建议 20 字以内' : '清晰简洁地表达主题'}</span></label><Input size="large" placeholder="写一个让人想点开的标题" value={postDrawer.title} onChange={(event) => setPostDrawer({ ...postDrawer, title: event.target.value })} maxLength={isXhsNote ? 20 : 255} showCount={isXhsNote} /></div>
+                <div className="editor-field"><label>标题 <span>{isXhsNote ? '小红书建议 20 字以内' : '清晰简洁地表达主题'}</span></label>
+                  <div className="editor-highlightwrap" onScroll={syncBackdrops}>
+                    <div className="editor-highlight-backdrop editor-highlight-backdrop--title" ref={(el) => { titleBackdropRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} aria-hidden="true">{renderHighlightedText(postDrawer.title || '')}</div>
+                    <Input ref={(el) => { titleInputRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} size="large" placeholder="写一个让人想点开的标题" value={postDrawer.title} onChange={(event) => setPostDrawer({ ...postDrawer, title: event.target.value })} maxLength={isXhsNote ? 20 : 255} showCount={isXhsNote} />
+                  </div>
+                </div>
+
+                <div className="editor-field"><label>{postDrawer.note_type === 'video' ? '视频描述' : postDrawer.note_type === 'long_text' ? '长文正文' : '正文'} <span>{(postDrawer.body || '').length} 字</span></label>
+                  <div className="editor-highlightwrap">
+                    <div className={`editor-highlight-backdrop editor-highlight-backdrop--body${postDrawer.note_type === 'long_text' ? ' editor-highlight-backdrop--long' : ''}`} ref={(el) => { bodyBackdropRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} aria-hidden="true">{renderHighlightedText(postDrawer.body || '')}</div>
+                    <TextArea ref={(el) => { bodyTextareaRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} className={`editor-body-input ${postDrawer.note_type === 'long_text' ? 'editor-body-input--long' : ''}`} placeholder={postDrawer.note_type === 'video' ? '补充视频说明、拍摄背景或内容摘要' : '写下你的内容。空行可以分段，让阅读更轻松。'} value={postDrawer.body} onChange={(event) => setPostDrawer({ ...postDrawer, body: event.target.value })} onScroll={syncBackdrops} rows={postDrawer.note_type === 'long_text' ? 28 : postDrawer.note_type === 'video' ? 8 : 14} />
+                  </div>
+                  {postDrawer.note_type === 'long_text' && <small className="editor-long-note">长文内容按纯文本保存；当前不提供富文本排版和博客发布功能。</small>}
+                </div>
+                <div className="editor-field"><label>话题标签</label><Select mode="tags" tokenSeparators={[',', '，', ' ', '\n', '#']} placeholder="回车添加；粘贴多个标签可用空格 / 逗号 / # 分隔" value={postDrawer.tags || []} onChange={(tags) => setPostDrawer({ ...postDrawer, tags: [...new Set(tags.map((tag) => tag.trim().replace(/^#+/, '')).filter(Boolean))] })} open={false} suffixIcon={null} /></div>
 
                 {isXhsNote && <div className="editor-field editor-media-field">
                   <label>{postDrawer.note_type === 'video' ? '视频素材' : '图片素材'} <span>{postDrawer.note_type === 'video' ? 'MP4 / MOV / WebM · 单个不超过 300 MB' : 'JPG / PNG / WebP · 单张 20 MB，最多 18 张，合计 100 MB'}</span></label>
@@ -2054,18 +2161,13 @@ const SocialHub: React.FC = () => {
                     })}
                   </div>
                 </div>}
-
-                <div className="editor-field"><label>{postDrawer.note_type === 'video' ? '视频描述' : postDrawer.note_type === 'long_text' ? '长文正文' : '正文'} <span>{(postDrawer.body || '').length} 字</span></label><TextArea className={`editor-body-input ${postDrawer.note_type === 'long_text' ? 'editor-body-input--long' : ''}`} placeholder={postDrawer.note_type === 'video' ? '补充视频说明、拍摄背景或内容摘要' : '写下你的内容。空行可以分段，让阅读更轻松。'} value={postDrawer.body} onChange={(event) => setPostDrawer({ ...postDrawer, body: event.target.value })} rows={postDrawer.note_type === 'long_text' ? 28 : postDrawer.note_type === 'video' ? 8 : 14} />
-                  {postDrawer.note_type === 'long_text' && <small className="editor-long-note">长文内容按纯文本保存；当前不提供富文本排版和博客发布功能。</small>}
-                </div>
-                <div className="editor-field"><label>话题标签</label><Select mode="tags" placeholder="输入后回车添加标签" value={postDrawer.tags || []} onChange={(tags) => setPostDrawer({ ...postDrawer, tags })} open={false} suffixIcon={null} /></div>
                 {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' && <>
                   <div className="editor-field"><label>封面副标题 <span>印在封面图卡上，可留空</span></label><Input placeholder="一句话钩子" maxLength={40} value={editorCardConfig.cover_sub} onChange={(e) => updateCardConfig({ cover_sub: e.target.value })} /></div>
                   <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
                   <div className="editor-field"><label>署名 <span>图卡页脚</span></label><Input maxLength={120} value={editorCardConfig.brand} onChange={(e) => updateCardConfig({ brand: e.target.value })} /></div>
                   <div className="editor-field"><label>附加图卡</label><div className="card-studio__toggles"><span>免责卡 <Switch size="small" checked={editorCardConfig.with_disclaimer} onChange={(v) => updateCardConfig({ with_disclaimer: v })} /></span><span>标签卡 <Switch size="small" checked={editorCardConfig.with_tags_card} onChange={(v) => updateCardConfig({ with_tags_card: v })} /></span></div></div>
                 </>}
-                <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '图卡与排版顺序见右侧「排版顺序与导出」'}</div></div>
+                <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? <>检查红线词（点击定位）：{renderTabooHits()}</> : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '图卡与排版顺序见右侧「排版顺序与导出」'}</div></div>
               </section>
               <aside className="editor-preview-column">
                 <div className="editor-preview-heading"><div><span className="studio-eyebrow">LIVE PREVIEW</span><h3>{!isXhsNote ? '帖子预览' : postDrawer.note_type === 'video' ? '视频笔记预览' : postDrawer.note_type === 'long_text' ? '长文阅读预览' : '发布效果预览'}</h3></div><span className={liveTabooHits.length ? 'editor-check is-warning' : 'editor-check'}><i />{liveTabooHits.length ? '需检查' : '文案检查通过'}</span></div>

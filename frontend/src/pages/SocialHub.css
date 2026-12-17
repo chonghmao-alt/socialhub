@@ -344,6 +344,17 @@ body,
 .editor-field > label { color: #b5c0ba; font-size: 11px; font-weight: 650; }
 .editor-field > label span { margin-left: 8px; color: #74817b; font-size: 10px; font-weight: 400; }
 .editor-body-input { min-height: 300px; line-height: 1.8; }
+/* 隐藏式滚动条：滚动条出现/消失不再改变文本排版宽度，保证下方高亮层逐行对齐 */
+.editor-body-input { scrollbar-width: none; }
+.editor-body-input::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
+/* 红线词原位高亮：输入框背景透明，下方高亮层透出命中词色块 */
+.editor-highlightwrap { position: relative; }
+.editor-highlight-backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; color: transparent; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; pointer-events: none; }
+.editor-highlight-backdrop--title { padding: 5px 11px; border: 1px solid transparent; font-size: 16px; line-height: 1.5; }
+.editor-highlight-backdrop--body { padding: 4px 11px; border: 1px solid transparent; font-size: 14px; line-height: 1.8; }
+.editor-highlightwrap .ant-input { position: relative; z-index: 1; background: transparent; }
+.taboo-mark { color: transparent; background: transparent; border-bottom: 3px double #d2544a; }
 .editor-preview-column { position: sticky; top: 0; }
 .editor-preview-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; margin: 2px 0 12px; }
 .editor-preview-heading h3 { margin: 4px 0 0; color: #dce5df; font-size: 15px; font-weight: 600; }
@@ -365,6 +376,8 @@ body,
 .editor-phone__footer small { color: #65716d; font-size: 8px; }
 .editor-review { display: flex; flex-direction: column; gap: 9px; margin-top: 15px; padding: 14px; border: 1px solid #293231; border-radius: 10px; background: #121819; color: #9ba8a1; font-size: 10px; }
 .editor-review strong { margin-bottom: 2px; color: #d4ddd7; font-size: 11px; }
+.taboo-hit { display: inline-flex; align-items: center; padding: 1px 8px; margin: 0 4px 2px 0; border: 1px solid #e6b3ad; border-radius: 999px; background: #fdf1f0; color: #b5473c; font-size: 10px; cursor: pointer; }
+.taboo-hit:hover { border-color: #c2564b; background: #fae2e0; text-decoration: underline; }
 .editor-review .anticon { margin-right: 7px; color: #80d5b1; }
 .editor-review .is-warning,.editor-review .is-warning .anticon { color: #eaa39e; }
 
@@ -575,6 +588,7 @@ body,
 .editor-media-item > div > span { overflow: hidden; color: #c5d0ca; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .editor-media-item > div > small { color: #77867f; font-size: 9px; }
 .editor-body-input--long { min-height: 560px; font-size: 13px; line-height: 1.95; }
+.editor-highlight-backdrop--body.editor-highlight-backdrop--long { font-size: 13px; line-height: 1.95; }
 .editor-long-note { color: #77857e; font-size: 9px; }
 .editor-phone__video { display: block; width: 100%; max-height: 320px; background: #080b0c; object-fit: contain; }
 .editor-phone__long-copy { max-height: 580px !important; -webkit-line-clamp: unset !important; overflow: auto !important; }
