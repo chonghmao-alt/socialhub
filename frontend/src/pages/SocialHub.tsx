@@ -111,6 +111,7 @@ export interface Post {
   card_config: CardConfig | null
   cover_note: string | null
   pillar: string | null
+  pillar_seq: number | null
   source: string
   status: string
   scheduled_at: string | null
@@ -541,23 +542,27 @@ const SocialHub: React.FC = () => {
       }
       let savedId = postDrawer.id
       let savedVersion = postDrawer.version
+      let savedPillarSeq = postDrawer.pillar_seq ?? null
       if (postDrawer.id) {
-        const res = await api<{ data?: { version?: number } }>(`/api/social/posts/${postDrawer.id}`, {
+        const res = await api<{ data?: { version?: number; pillar_seq?: number | null } }>(`/api/social/posts/${postDrawer.id}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
         })
         savedVersion = res.data?.version ?? postDrawer.version
+        savedPillarSeq = res.data?.pillar_seq ?? null
       } else {
-        const res = await api<{ data?: { id?: number; version?: number } }>('/api/social/posts', { method: 'POST', body: JSON.stringify(payload) })
+        const res = await api<{ data?: { id?: number; version?: number; pillar_seq?: number | null } }>('/api/social/posts', { method: 'POST', body: JSON.stringify(payload) })
         savedId = res.data?.id ?? savedId
         savedVersion = res.data?.version ?? postDrawer.version
+        savedPillarSeq = res.data?.pillar_seq ?? null
       }
-      // 保存后留在编辑器继续改：回填 id/版本/已上传素材，并把基线快照刷新为已保存状态
+      // 保存后留在编辑器继续改：回填 id/版本/分类编号/已上传素材，并把基线快照刷新为已保存状态
       message.success('已保存')
       const nextDrawer = {
         ...postDrawer,
         id: savedId,
         version: savedVersion,
+        pillar_seq: savedPillarSeq,
         media_assets: [...(postDrawer.media_assets || []), ...uploaded],
         card_config: payload.card_config,
       }
@@ -2112,6 +2117,7 @@ const SocialHub: React.FC = () => {
             <div className="editor-layout">
               <section className="editor-fields">
                 <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={changeEditorPersona} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>
+                {isXhsNote && <div className="editor-field"><label>文章分类 <span>{(() => { if (!postDrawer.pillar) return '来自账号的内容支柱，可在账号设置维护'; const n = posts.filter((p) => p.persona_id === postDrawer.persona_id && p.pillar === postDrawer.pillar).length; const seq = postDrawer.id ? postDrawer.pillar_seq : null; return seq ? `该分类已有 ${n} 篇 · 本篇编号 ${String(seq).padStart(2, '0')}` : `该分类已有 ${n} 篇 · 保存后自动编号` })()}</span></label><Select allowClear placeholder="可选" value={postDrawer.pillar || undefined} options={(editingPersona?.content_pillars || []).map((pillar) => ({ label: pillar.name, value: pillar.name }))} onChange={(value) => setPostDrawer({ ...postDrawer, pillar: value || null, pillar_seq: null })} /></div>}
                 <div className="editor-field"><label>标题 <span>{isXhsNote ? '小红书建议 20 字以内' : '清晰简洁地表达主题'}</span></label>
                   <div className="editor-highlightwrap" onScroll={syncBackdrops}>
                     <div className="editor-highlight-backdrop editor-highlight-backdrop--title" ref={(el) => { titleBackdropRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} aria-hidden="true">{renderHighlightedText(postDrawer.title || '')}</div>
@@ -2175,7 +2181,7 @@ const SocialHub: React.FC = () => {
                   <CardStudio
                     key={`${postDrawer.id || 'new'}-${postDrawer.persona_id}`}
                     personas={personas}
-                    value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [] }}
+                    value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [], pillar: postDrawer.pillar || null, pillar_seq: postDrawer.pillar_seq ?? null }}
                     images={previewImages}
                     config={editorCardConfig}
                     onConfigChange={updateCardConfig}

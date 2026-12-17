@@ -143,6 +143,7 @@ class SocialPost(Base):
     card_config = Column(Text, comment='图卡与排版配置 JSON')
     cover_note = Column(String(500), comment='封面建议')
     pillar = Column(String(64), comment='所属内容支柱')
+    pillar_seq = Column(Integer, comment='同账号同分类下的文章序号（按保存顺序递增，不复用）')
     source = Column(String(16), nullable=False, default='manual', comment='manual / ai / data')
     status = Column(String(16), nullable=False, default=STATUS_DRAFT)
     scheduled_at = Column(DateTime, comment='计划发布时间')
@@ -164,6 +165,7 @@ class SocialPost(Base):
             'card_config': _json_loads(self.card_config, None),
             'cover_note': self.cover_note,
             'pillar': self.pillar,
+            'pillar_seq': self.pillar_seq,
             'source': self.source,
             'status': self.status,
             'scheduled_at': self.scheduled_at.isoformat() if self.scheduled_at else None,

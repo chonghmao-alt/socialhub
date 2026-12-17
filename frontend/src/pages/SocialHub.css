@@ -543,7 +543,7 @@ body,
 .pp-gallery__arrow.is-next { right: 8px; }
 .pp-gallery__arrow:hover:not(:disabled) { border-color: #76c9a6; color: #a5e8c9; }
 .pp-gallery__arrow:disabled { opacity: .25; cursor: default; }
-.pp-gallery__counter { position: absolute; top: 10px; right: 10px; padding: 3px 8px; border-radius: 999px; background: rgb(12 18 17 / 75%); color: #d3e2db; font-size: 10px; }
+.pp-gallery__counter { position: absolute; top: 10px; right: 10px; z-index: 2; padding: 3px 10px; border-radius: 999px; background: rgb(0 0 0 / 32%); color: #fff; font-size: 10px; line-height: 1.5; backdrop-filter: blur(2px); pointer-events: none; }
 .pp-gallery__dots { display: flex; justify-content: center; gap: 5px; padding: 8px 0; }
 .pp-gallery__dots button { width: 6px; height: 6px; padding: 0; border: 0; border-radius: 50%; background: #3d4a46; cursor: pointer; }
 .pp-gallery__dots button.is-active { background: #7fd8b3; }
@@ -716,7 +716,6 @@ body,
 .pp-frame--desktop .pp-copy { border-color: #e4ebe7 !important; background: #fff !important; }
 .pp-gallery__arrow { border-color: #d4e1d9 !important; background: rgb(255 255 255 / 92%) !important; color: #315344 !important; }
 .pp-gallery__arrow:hover:not(:disabled) { border-color: #74b994 !important; color: #087a56 !important; }
-.pp-gallery__counter { background: rgb(255 255 255 / 94%) !important; color: #33443b !important; box-shadow: 0 1px 4px rgb(31 65 49 / 12%); }
 .pp-gallery__dots button { background: #cbd8d0 !important; }
 .pp-gallery__dots button.is-active { background: #15946b !important; }
 .pp-copy__title { color: #25362e !important; }

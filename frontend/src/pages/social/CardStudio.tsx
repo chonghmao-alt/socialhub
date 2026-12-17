@@ -178,32 +178,41 @@ const decorStyle = (theme: Theme): React.CSSProperties => ({
 })
 
 const Header: React.FC<{ theme: Theme; personaName: string }> = ({ theme, personaName }) => {
-  const today = new Date().toISOString().slice(0, 10)
+  // 右上角留空：让位给小红书自带的图片计数（文章分类在右下角页脚）
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-      <span style={{ color: theme.accent, fontSize: 22, fontWeight: 700, letterSpacing: 1 }}>{personaName}</span>
-      <span style={{ color: theme.sub, fontSize: 18, fontFamily: MONO_STACK }}>{today}</span>
+    <div style={{ marginBottom: 8 }}>
+      <span style={{ color: theme.accent, fontSize: 22, fontWeight: 700, letterSpacing: 1, whiteSpace: 'nowrap' }}>{personaName}</span>
     </div>
   )
 }
 
-const Footer: React.FC<{ theme: Theme; brand: string; page: string }> = ({ theme, brand, page }) => (
-  <div style={{ position: 'absolute', left: 44, right: 44, bottom: 34, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-    <span style={{ color: theme.sub, fontSize: 17 }}>{brand}</span>
-    <span style={{ color: theme.sub, fontSize: 17, fontFamily: MONO_STACK }}>{page}</span>
-  </div>
-)
+const Footer: React.FC<{ theme: Theme; brand: string; category?: string | null; categorySeq?: number | null }> = ({ theme, brand, category, categorySeq }) => {
+  // 右下角显示文章分类（带自动编号），避开小红书右上角自带的图片计数
+  const name = category?.trim() || ''
+  const tag = name
+    ? categorySeq
+      ? `${name} · ${String(Math.min(categorySeq, 99)).padStart(2, '0')}`
+      : name
+    : ''
+  return (
+    <div style={{ position: 'absolute', left: 44, right: 44, bottom: 34, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <span style={{ color: theme.sub, fontSize: 17 }}>{brand}</span>
+      <span style={{ color: theme.sub, fontSize: 17, fontFamily: MONO_STACK, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tag}</span>
+    </div>
+  )
+}
 
 const CardView: React.FC<{
   spec: CardSpec
-  total: number
   theme: Theme
   personaName: string
   brand: string
   coverSub: string
   tags: string[]
   disclaimer: string
-}> = ({ spec, total, theme, personaName, brand, coverSub, tags, disclaimer }) => {
+  category?: string | null
+  categorySeq?: number | null
+}> = ({ spec, theme, personaName, brand, coverSub, tags, disclaimer, category, categorySeq }) => {
   const base: React.CSSProperties = {
     width: CARD_W,
     height: CARD_H,
@@ -216,8 +225,6 @@ const CardView: React.FC<{
     overflow: 'hidden',
     flexShrink: 0,
   }
-  const pageNo = spec.kind === 'cover' ? '01' : String((spec.index ?? 0) + 2).padStart(2, '0')
-  const pageNum = `${pageNo} / ${String(total).padStart(2, '0')}`
 
   if (spec.kind === 'cover') {
     return (
@@ -235,7 +242,7 @@ const CardView: React.FC<{
             </div>
           )}
         </div>
-        <Footer theme={theme} brand={brand} page={pageNum} />
+        <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
       </div>
     )
   }
@@ -254,7 +261,7 @@ const CardView: React.FC<{
         <div style={{ marginTop: 30, fontSize: 30, lineHeight: 1.75, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
           {spec.text}
         </div>
-        <Footer theme={theme} brand={brand} page={pageNum} />
+        <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
       </div>
     )
   }
@@ -281,7 +288,7 @@ const CardView: React.FC<{
             </span>
           ))}
         </div>
-        <Footer theme={theme} brand={brand} page={pageNum} />
+        <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
       </div>
     )
   }
@@ -297,7 +304,7 @@ const CardView: React.FC<{
           {disclaimer}
         </div>
       </div>
-      <Footer theme={theme} brand={brand} page={pageNum} />
+      <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
     </div>
   )
 }
@@ -314,7 +321,7 @@ export interface PreviewImage {
 
 interface CardStudioProps {
   personas: PersonaLite[]
-  value: { persona_id: number; title: string; body: string; tags: string[] }
+  value: { persona_id: number; title: string; body: string; tags: string[]; pillar?: string | null; pillar_seq?: number | null }
   images?: PreviewImage[]
   config: CardConfig
   onConfigChange: (patch: Partial<CardConfig>) => void
@@ -348,7 +355,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const touchX = useRef<number | null>(null)
 
-  const { persona_id: personaId, title, body, tags } = value
+  const { persona_id: personaId, title, body, tags, pillar, pillar_seq: pillarSeq } = value
   const { generate_cards: generateCards, theme: themeId, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, order } = config
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
@@ -415,16 +422,17 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
   const disclaimer = persona?.disclaimer ?? '仅为个人记录，不构成投资建议。'
   const fileNameBase = (personaName || 'cards').replace(/[^\w\u4e00-\u9fff-]+/g, '_')
 
-  const renderCard = (spec: CardSpec) => (
+  const renderCard = (spec: CardSpec, cardIdx: number) => (
     <CardView
       spec={spec}
-      total={cards.length}
       theme={theme}
       personaName={personaName}
       brand={brand}
       coverSub={coverSub}
       tags={tags}
       disclaimer={disclaimer}
+      category={pillar}
+      categorySeq={pillarSeq}
     />
   )
 
@@ -518,6 +526,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
               if (Math.abs(delta) > 40) go(delta < 0 ? 1 : -1)
             }}
           >
+            {slides.length > 1 && <span className="pp-gallery__counter">{activeIdx + 1} / {slides.length}</span>}
             {slides.length === 0 ? (
               <div className="pp-gallery__empty">暂无图片：开启「按正文生成图卡」或在左侧上传图片</div>
             ) : (
@@ -536,7 +545,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
                     {slide.kind === 'card' ? (
                       <div className="pp-gallery__scaler" style={{ width: CARD_W * cardScale, height: CARD_H * cardScale }}>
                         <div style={{ transform: `scale(${cardScale})`, transformOrigin: 'top left' }}>
-                          {renderCard(cards[slide.cardIdx])}
+                          {renderCard(cards[slide.cardIdx], slide.cardIdx)}
                         </div>
                       </div>
                     ) : (
@@ -550,7 +559,6 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
               <>
                 <button className="pp-gallery__arrow is-prev" disabled={activeIdx === 0} onClick={() => go(-1)} aria-label="上一张"><LeftOutlined /></button>
                 <button className="pp-gallery__arrow is-next" disabled={activeIdx === slides.length - 1} onClick={() => go(1)} aria-label="下一张"><RightOutlined /></button>
-                <span className="pp-gallery__counter">{activeIdx + 1} / {slides.length}</span>
               </>
             )}
           </div>
@@ -601,7 +609,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
                       >
                         {group.kind === 'cards' ? (
                           <div style={{ width: CARD_W * orderScale, height: CARD_H * orderScale, overflow: 'hidden' }}>
-                            <div style={{ transform: `scale(${orderScale})`, transformOrigin: 'top left' }}>{renderCard(cards[0])}</div>
+                            <div style={{ transform: `scale(${orderScale})`, transformOrigin: 'top left' }}>{renderCard(cards[0], 0)}</div>
                           </div>
                         ) : <img src={group.slide.url} alt={group.slide.name} />}
                       </div>
@@ -635,7 +643,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
       {/* 导出用离屏卡片层：保证任何素材状态下 toPng 都有原始 620×827 节点 */}
       <div className="pp-export-layer" aria-hidden="true">
         {cards.map((spec, i) => (
-          <div key={i} ref={(el) => { cardRefs.current[i] = el }}>{renderCard(spec)}</div>
+          <div key={i} ref={(el) => { cardRefs.current[i] = el }}>{renderCard(spec, i)}</div>
         ))}
       </div>
 
@@ -658,7 +666,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
           {zoomCard !== null && cards[zoomCard] ? (
             <div style={{ width: CARD_W * zoomScale, height: CARD_H * zoomScale, overflow: 'hidden' }}>
               <div style={{ transform: `scale(${zoomScale})`, transformOrigin: 'top left' }}>
-                {renderCard(cards[zoomCard])}
+                {renderCard(cards[zoomCard], zoomCard)}
               </div>
             </div>
           ) : (

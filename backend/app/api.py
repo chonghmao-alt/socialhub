@@ -23,6 +23,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .database import get_db
@@ -599,6 +600,22 @@ async def list_posts(
     return {'success': True, 'data': [r.to_dict() for r in rows]}
 
 
+def _assign_pillar_seq(db: Session, post: SocialPost, pillar_changed: bool) -> None:
+    """按 (账号, 分类) 自动编号：新建或换分类时取 max+1，删除不复用，清空分类则清号。"""
+    if not (post.pillar or '').strip():
+        post.pillar_seq = None
+        return
+    if post.pillar_seq is not None and not pillar_changed:
+        return
+    q = db.query(func.max(SocialPost.pillar_seq)).filter(
+        SocialPost.persona_id == post.persona_id,
+        SocialPost.pillar == post.pillar,
+    )
+    if post.id is not None:
+        q = q.filter(SocialPost.id != post.id)
+    post.pillar_seq = (q.scalar() or 0) + 1
+
+
 @router.post("/posts", dependencies=[Depends(require_admin)])
 async def create_post(payload: PostIn, db: Session = Depends(get_db)):
     persona = db.query(SocialPersona).get(payload.persona_id)
@@ -612,6 +629,7 @@ async def create_post(payload: PostIn, db: Session = Depends(get_db)):
     post.taboo_hits = json.dumps(
         _check_taboo(persona, post.title, post.body), ensure_ascii=False,
     )
+    _assign_pillar_seq(db, post, pillar_changed=True)
     db.add(post)
     db.commit()
     db.refresh(post)
@@ -634,9 +652,14 @@ async def update_post(post_id: int, payload: PostIn, db: Session = Depends(get_d
     data['tags'] = json.dumps(payload.tags, ensure_ascii=False)
     data['media_assets'] = _serialize_media_assets(payload.note_type, payload.media_assets)
     data['card_config'] = _serialize_card_config(payload.card_config)
+    field_set = payload.model_fields_set
+    previous_pillar = post.pillar
     for k, v in data.items():
-        if v is not None:
+        # 显式传 None 的字段（如清空分类）允许覆盖，避免清空操作被静默丢弃
+        if v is not None or k in field_set:
             setattr(post, k, v)
+    pillar_changed = 'pillar' in field_set and payload.pillar != previous_pillar
+    _assign_pillar_seq(db, post, pillar_changed=pillar_changed)
     post.version = (post.version or 1) + 1
     post.taboo_hits = json.dumps(
         _check_taboo(persona, post.title, post.body), ensure_ascii=False,
@@ -803,6 +826,7 @@ async def generate_post(payload: GenerateIn, db: Session = Depends(get_db)):
     post.taboo_hits = json.dumps(
         _check_taboo(persona, post.title, post.body), ensure_ascii=False,
     )
+    _assign_pillar_seq(db, post, pillar_changed=True)
     db.add(post)
 
     if payload.plan_item_id:

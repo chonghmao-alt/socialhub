@@ -63,6 +63,18 @@ def on_startup() -> None:
             connection.execute(text(
                 'ALTER TABLE social_posts ADD COLUMN card_config TEXT'
             ))
+        if 'pillar_seq' not in columns:
+            connection.execute(text(
+                'ALTER TABLE social_posts ADD COLUMN pillar_seq INTEGER'
+            ))
+            # 存量回填：已有分类的帖子按 (账号, 分类) 分组、id 顺序编号
+            connection.execute(text(
+                "WITH ranked AS ("
+                "  SELECT id, ROW_NUMBER() OVER (PARTITION BY persona_id, pillar ORDER BY id) AS rn"
+                "  FROM social_posts WHERE pillar IS NOT NULL AND pillar != ''"
+                ") UPDATE social_posts SET pillar_seq = ranked.rn FROM ranked"
+                " WHERE social_posts.id = ranked.id"
+            ))
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     if not os.getenv('SOCIAL_AUTH_TOKEN'):
         logging.getLogger(__name__).warning(
