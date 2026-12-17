@@ -526,7 +526,7 @@ body,
 .pp-frame--desktop .pp-gallery__viewport { width: 100%; max-width: 300px; margin: 0 auto; border-radius: 6px; }
 .pp-gallery__track { display: flex; width: 100%; height: 100%; transition: transform .28s ease; }
 .pp-gallery__slide { display: flex; flex: 0 0 100%; align-items: center; justify-content: center; width: 100%; height: 100%; overflow: hidden; cursor: zoom-in; }
-.pp-gallery__scaler { flex: 0 0 auto; transform-origin: top left; }
+.pp-gallery__scaler { flex: 0 0 auto; overflow: hidden; }
 .pp-gallery__image { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
 .pp-gallery__arrow { position: absolute; top: 50%; z-index: 2; display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid #33413d; border-radius: 50%; background: rgb(12 18 17 / 78%); color: #cfe3da; font-size: 11px; transform: translateY(-50%); cursor: pointer; }
 .pp-gallery__arrow.is-prev { left: 8px; }
@@ -607,3 +607,150 @@ body,
   .editor-body-input--long { min-height: 430px; }
   .editor-phone__long-copy { max-height: 460px !important; }
 }
+
+/* Bright workspace theme */
+.studio-shell,
+.social-hub { background: #f4f7f5 !important; color: #24332d !important; }
+.studio-sidebar,
+.social-hub__header,
+.studio-metric,
+.studio-panel,
+.studio-workflow-note,
+.content-library.ant-card,
+.account-hub__directory,
+.account-stat,
+.social-hub__account-card,
+.social-hub__group-card,
+.social-hub__plan-detail,
+.social-hub__account-gate,
+.unified-editor__toolbar,
+.editor-media-field,
+.card-studio__settings,
+.pp-frame,
+.pp-settings__toggle,
+.pp-order { background: #fff !important; border-color: #dfe7e2 !important; }
+
+.social-hub__header { background: rgb(255 255 255 / 96%) !important; }
+.studio-hero {
+  border-color: #d8e7df !important;
+  background: radial-gradient(ellipse at 82% 12%, rgb(15 159 118 / 9%), transparent 42%), linear-gradient(115deg, #ffffff 0%, #f2faf6 57%, #f1f7f5 100%) !important;
+}
+.studio-hero h1 { color: #1f3029 !important; }
+.studio-hero p { color: #5d6b64 !important; }
+.studio-hero__secondary.ant-btn { border-color: #d6e2dc !important; background: #f7faf8 !important; color: #42534b !important; }
+.studio-art-card { border-color: #b9d9ca !important; background: linear-gradient(155deg, #e5f5ed, #f7fbf8) !important; color: #16845b !important; box-shadow: 0 12px 32px rgb(31 65 49 / 10%) !important; }
+.studio-art-card--front b { color: #263b31 !important; }
+.studio-art-card--front i { color: #708078 !important; }
+.studio-orbit { border-color: rgb(15 159 118 / 16%) !important; }
+
+.studio-nav button { color: #596861 !important; }
+.studio-nav button:hover { background: #eff6f2 !important; color: #24332d !important; }
+.studio-nav button.is-active { border-color: #d4e9de !important; background: #e9f6ef !important; color: #087a56 !important; }
+.studio-nav button em,.studio-sidebar__label,.studio-brand small { color: #7d8983 !important; }
+.studio-nav button.is-active em { color: #087a56 !important; }
+.studio-brand__mark { border-color: rgb(15 159 118 / 22%) !important; background: linear-gradient(145deg, #e1f5eb, #f3faf6) !important; color: #0f9f76 !important; }
+.studio-avatar { background: #e7f4ed !important; color: #087a56 !important; }
+.studio-sidebar__profile { border-color: #e2e9e5 !important; }
+.studio-token-button.ant-btn { color: #66736d !important; }
+.studio-token-button.ant-btn:hover { color: #087a56 !important; }
+
+.studio-shell :is(h1,h2,h3,h4,p,strong,small,label,.ant-typography,.studio-date,.studio-breadcrumb,.studio-sidebar__profile-copy strong,.studio-sidebar__profile-copy small,.studio-metric small,.studio-metric strong,.studio-metric i,.studio-panel__heading h2,.studio-task__copy strong,.studio-task__copy small,.studio-topic__date b,.studio-topic__date small,.studio-empty,.studio-empty strong,.studio-empty small,.studio-workflow-note,.studio-workflow-note small,.content-library__toolbar h2,.content-library__toolbar p,.content-library .ant-table-thead > tr > th,.content-library .ant-table-tbody > tr > td,.content-library .ant-pagination,.account-hub__intro h2,.account-hub__intro p,.account-stat small,.account-stat strong,.account-stat strong b,.account-stat em,.account-hub__toolbar h3,.account-hub__toolbar span,.account-profile-card__identity strong,.account-profile-card__identity small,.account-profile-card__persona-label > span,.account-profile-card__persona h3,.account-profile-card__persona p,.account-profile-card__details > div > span,.account-profile-card__details > div > strong,.account-profile-card__details > div > em,.account-profile-card__empty strong,.account-profile-card__empty p,.account-hub__loading,.account-hub__empty,.social-hub__summary-chip,.social-hub__summary-chip strong,.social-hub__plan-card-dates,.social-hub__plan-card-footer,.editor-drawer-title strong,.editor-drawer-title small,.editor-field > label,.editor-field > label span,.editor-preview-heading h3,.editor-phone__top strong,.editor-phone__content h3,.editor-phone__content p,.editor-phone__footer,.editor-phone__footer small,.editor-review,.editor-review strong,.unified-editor__label,.unified-editor__toolbar > p,.pp-bar__switch,.pp-bar__hint,.pp-gallery__empty,.pp-copy__title,.pp-copy__body,.pp-copy__more,.pp-settings__toggle,.pp-settings__toggle span,.pp-settings__note,.pp-order__head strong,.pp-order__head span,.pp-order__empty,.pp-order__index,.pp-order__meta strong,.pp-order__meta span,.card-studio__setting > label,.card-studio__toggles,.card-studio__meta,.editor-media-uploader .ant-upload-text,.editor-media-uploader .ant-upload-hint,.editor-media-item > div > span,.editor-media-item > div > small,.editor-long-note) { color: #33443b !important; }
+
+.studio-shell :is(.studio-eyebrow,.studio-sidebar__label,.studio-empty > span,.studio-workflow-note b,.studio-panel__heading .ant-btn-link,.studio-task__status,.studio-task__marker,.studio-topic__copy strong,.studio-topic__copy small,.account-stat__icon--mint,.account-hub__empty > span,.social-hub__plan-card--active,.editor-check,.editor-review .anticon,.pp-copy__tags span,.card-studio__meta .is-warning) { color: #0f8a62 !important; }
+.studio-shell :is(.studio-task__status.is-warning,.account-profile-card__details > div > strong.is-alert,.editor-check.is-warning,.editor-review .is-warning,.card-studio__meta .is-warning) { color: #b5473c !important; }
+.studio-shell :is(.studio-empty small,.studio-sidebar__label,.studio-date,.studio-breadcrumb,.content-library__toolbar p,.account-hub__intro p,.account-hub__toolbar span,.account-profile-card__details > div > span,.pp-bar__hint,.pp-settings__note,.pp-order__head span,.pp-order__index,.pp-order__meta span,.card-studio__meta,.editor-field > label span,.editor-drawer-title small,.editor-phone__footer small) { color: #718078 !important; }
+
+.studio-shell :is(.social-hub__header,.studio-panel,.studio-workflow-note,.content-library.ant-card,.account-hub__directory,.social-hub__account-card,.social-hub__group-card,.social-hub__plan-detail,.social-hub__account-gate,.editor-preview-column,.pp-copy) { color: #33443b; }
+.studio-metric:hover,.account-profile-card:hover { border-color: #acd5c1 !important; box-shadow: 0 10px 26px rgb(31 65 49 / 8%) !important; }
+.studio-task,.studio-topic,.account-profile-card__footer { border-color: #e7ede9 !important; }
+.studio-task__marker,.account-profile-card__empty-icon,.account-profile-card__tags .ant-tag,.social-hub__plan-card.ant-card,.social-hub__empty-detail-icon { border-color: #dce9e2 !important; background: #f3f8f5 !important; color: #267654 !important; }
+.account-profile-card { border-color: #dfe8e3 !important; background: linear-gradient(145deg, #ffffff, #f8fbf9 68%) !important; }
+.account-profile-card--empty { background: #fbfdfc !important; }
+.account-profile-card__persona { border-color: #deebe4 !important; background: #f4faf6 !important; }
+.account-profile-card__persona h3 { color: #236446 !important; }
+.account-profile-card__tags .ant-tag { color: #287351 !important; }
+.account-profile-card__tags .ant-tag b { color: #658873 !important; }
+.social-hub__plan-card.ant-card:hover { border-color: #a9d7c0 !important; background: #f7fbf8 !important; }
+.social-hub__plan-card--active.ant-card { border-color: #8bc9aa !important; background: #eef8f2 !important; }
+.social-hub__summary-chip { border-color: #e0e8e3 !important; background: #f6f9f7 !important; color: #5c6b63 !important; }
+.social-hub__summary-chip strong { color: #26372f !important; }
+
+.content-library .ant-table-thead > tr > th { border-bottom-color: #e1e8e4 !important; background: #f4f7f5 !important; }
+.content-library .ant-table-tbody > tr > td { border-bottom-color: #e8eeeb !important; background: #fff !important; }
+.content-library .ant-table-tbody > tr:hover > td { background: #f2f8f4 !important; }
+.studio-shell .ant-card { color: #33443b !important; }
+.studio-shell .ant-card-head,.studio-shell .ant-card-head-title { border-color: #e3eae6 !important; color: #26372f !important; }
+.studio-shell .ant-btn-default:not(:disabled) { border-color: #d7e1dc !important; background: #fff !important; color: #405149 !important; box-shadow: 0 1px 2px rgb(25 55 41 / 4%); }
+.studio-shell .ant-btn-default:not(:disabled):hover { border-color: #83c4a2 !important; background: #f4faf6 !important; color: #087a56 !important; }
+.studio-shell .ant-select-selector,.studio-shell .ant-input,.studio-shell .ant-input-affix-wrapper,.studio-shell .ant-picker,.studio-shell .ant-input-number { border-color: #d8e2dc !important; background: #fff !important; color: #283930 !important; }
+.studio-shell .ant-select-selection-item,.studio-shell .ant-select-selection-placeholder,.studio-shell .ant-input::placeholder,.studio-shell .ant-picker-input > input::placeholder { color: #7d8983 !important; }
+.studio-shell .ant-segmented { border-color: #dce6e0 !important; background: #f0f5f2 !important; }
+.studio-shell .ant-segmented-item { color: #5c6c63 !important; }
+.studio-shell .ant-segmented-item-selected { background: #fff !important; color: #167451 !important; box-shadow: 0 1px 4px rgb(26 61 44 / 12%) !important; }
+
+.post-editor-drawer .ant-drawer-header { border-color: #e2e9e5 !important; background: #fff !important; }
+.post-editor-drawer .ant-drawer-body { background: #f7f9f8 !important; }
+.editor-preview-heading h3,.editor-phone__top strong,.editor-phone__content h3,.editor-review strong { color: #25362e !important; }
+.editor-phone,.editor-review { border-color: #dfe8e3 !important; background: #fff !important; box-shadow: 0 8px 24px rgb(31 65 49 / 6%) !important; }
+.editor-phone__top,.editor-phone__footer { border-color: #e8eeeb !important; }
+.editor-phone__avatar { background: #e8f5ed !important; color: #087a56 !important; }
+.editor-phone__top > span:last-child { border-color: #a9d2bc !important; color: #287351 !important; }
+.editor-phone__content p,.editor-phone__footer { color: #52635a !important; }
+.editor-cover-note { background: #f0f8f3 !important; color: #287351 !important; }
+.editor-phone__tags span { color: #2674b8 !important; }
+.editor-review { color: #52635a !important; }
+.editor-media-field,.card-studio__settings,.pp-settings__toggle,.pp-order { border-color: #dfe8e3 !important; background: #fff !important; }
+.editor-media-uploader.ant-upload-wrapper .ant-upload-drag { border-color: #cbdcd2 !important; background: #f8fbf9 !important; }
+.editor-media-uploader.ant-upload-wrapper .ant-upload-drag:hover { border-color: #67b58d !important; }
+.editor-media-uploader .ant-upload-drag-icon .anticon,.editor-media-item > img,.editor-media-item > video,.editor-media-placeholder { color: #218357 !important; }
+.editor-media-item { border-color: #e1e9e4 !important; background: #fbfdfc !important; }
+.editor-media-item > img,.editor-media-item > video,.editor-media-placeholder { background: #eff6f2 !important; }
+
+.pp-frame { border-color: #dbe5df !important; background: #fff !important; }
+.pp-gallery,.pp-gallery__viewport { background: #f1f5f3 !important; }
+.pp-frame--desktop .pp-copy { border-color: #e4ebe7 !important; background: #fff !important; }
+.pp-gallery__arrow { border-color: #d4e1d9 !important; background: rgb(255 255 255 / 92%) !important; color: #315344 !important; }
+.pp-gallery__arrow:hover:not(:disabled) { border-color: #74b994 !important; color: #087a56 !important; }
+.pp-gallery__counter { background: rgb(255 255 255 / 94%) !important; color: #33443b !important; box-shadow: 0 1px 4px rgb(31 65 49 / 12%); }
+.pp-gallery__dots button { background: #cbd8d0 !important; }
+.pp-gallery__dots button.is-active { background: #15946b !important; }
+.pp-copy__title { color: #25362e !important; }
+.pp-copy__body { color: #42534a !important; }
+.pp-copy__more { color: #276da5 !important; }
+.pp-copy__tags span { color: #2674b8 !important; }
+.pp-settings__toggle { color: #34483d !important; }
+.pp-order__item { border-color: #e2eae5 !important; background: #fbfdfc !important; }
+.pp-order__thumb { background: #f1f5f3 !important; }
+
+@media (max-width: 640px) {
+  .studio-sidebar { border-bottom-color: #dfe7e2 !important; }
+  .studio-nav--manage { border-left-color: #dfe7e2 !important; }
+}
+
+/* Drawer uses a body portal, so keep its light-theme rules independent of .studio-shell. */
+.post-editor-drawer .unified-editor__toolbar .ant-segmented,
+.post-editor-drawer .pp-bar .ant-segmented { border-color: #dce6e0 !important; background: #f0f5f2 !important; }
+.post-editor-drawer .unified-editor__toolbar .ant-segmented-item,
+.post-editor-drawer .pp-bar .ant-segmented-item { color: #5c6c63 !important; }
+.post-editor-drawer .unified-editor__toolbar .ant-segmented-item-selected,
+.post-editor-drawer .pp-bar .ant-segmented-item-selected { background: #fff !important; color: #167451 !important; box-shadow: 0 1px 4px rgb(26 61 44 / 12%) !important; }
+.post-editor-drawer .unified-editor__toolbar,
+.post-editor-drawer .editor-media-field,
+.post-editor-drawer .card-studio__settings { border-color: #dfe7e2 !important; background: #fff !important; }
+.post-editor-drawer .unified-editor__label,
+.post-editor-drawer .unified-editor__toolbar > p,
+.post-editor-drawer .editor-field > label,
+.post-editor-drawer .editor-field > label span,
+.post-editor-drawer .pp-bar__switch,
+.post-editor-drawer .pp-bar__hint,
+.post-editor-drawer .pp-order__head span,
+.post-editor-drawer .pp-order__meta span,
+.post-editor-drawer .card-studio__setting > label,
+.post-editor-drawer .card-studio__toggles,
+.post-editor-drawer .card-studio__meta { color: #52645a !important; }
+.post-editor-drawer .editor-preview-heading h3,
+.post-editor-drawer .pp-copy__title,
+.post-editor-drawer .pp-order__head strong,
+.post-editor-drawer .pp-order__meta strong { color: #26372f !important; }
+.post-editor-drawer .pp-gallery__empty { color: #65756c !important; }
+.post-editor-drawer .editor-media-uploader.ant-upload-wrapper .ant-upload-drag { border-color: #cbdcd2 !important; background: #f8fbf9 !important; }

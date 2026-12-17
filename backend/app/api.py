@@ -118,7 +118,7 @@ def _serialize_media_assets(note_type: str, assets: List['MediaAssetIn']) -> str
     return json.dumps(normalized, ensure_ascii=False)
 
 
-_CARD_THEMES = {'midnight', 'ledger', 'ink'}
+_CARD_THEMES = {'paper', 'midnight', 'ledger', 'ink'}
 
 
 def _serialize_card_config(config: Optional[dict]) -> Optional[str]:

@@ -27,7 +27,7 @@ export interface CardConfig {
 
 export const DEFAULT_CARD_CONFIG: CardConfig = {
   generate_cards: true,
-  theme: 'midnight',
+  theme: 'paper',
   cover_sub: '',
   brand: 'Founder of OptionsOnSpot',
   with_disclaimer: true,
@@ -62,6 +62,7 @@ interface Theme {
 }
 
 const THEMES: Theme[] = [
+  { id: 'paper', name: '纸笺白', bg: '#ffffff', bgDecor: 'rgba(15,159,118,0.06)', accent: '#0f9f76', text: '#24332d', sub: '#66736d', chip: 'rgba(15,159,118,0.08)' },
   { id: 'midnight', name: '终端蓝', bg: '#0e1220', bgDecor: 'rgba(94,234,212,0.05)', accent: '#5eead4', text: '#eef2fa', sub: '#8a93ab', chip: 'rgba(94,234,212,0.09)' },
   { id: 'ledger', name: '账本绿', bg: '#0d1410', bgDecor: 'rgba(134,239,172,0.05)', accent: '#86efac', text: '#eef5ee', sub: '#93a392', chip: 'rgba(134,239,172,0.09)' },
   { id: 'ink', name: '灯下米', bg: '#171310', bgDecor: 'rgba(251,191,36,0.05)', accent: '#fbbf24', text: '#f5efe6', sub: '#a89d8c', chip: 'rgba(251,191,36,0.09)' },
@@ -484,8 +485,10 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
                     title="点击放大"
                   >
                     {slide.kind === 'card' ? (
-                      <div className="pp-gallery__scaler" style={{ transform: `scale(${cardScale})` }}>
-                        {renderCard(cards[slide.cardIdx])}
+                      <div className="pp-gallery__scaler" style={{ width: CARD_W * cardScale, height: CARD_H * cardScale }}>
+                        <div style={{ transform: `scale(${cardScale})`, transformOrigin: 'top left' }}>
+                          {renderCard(cards[slide.cardIdx])}
+                        </div>
                       </div>
                     ) : (
                       <img className="pp-gallery__image" src={slide.url} alt={slide.name} />
@@ -614,7 +617,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(0,0,0,0.72)',
+            background: 'rgba(238,244,240,0.88)',
             zIndex: 1100,
             display: 'flex',
             flexDirection: 'column',
