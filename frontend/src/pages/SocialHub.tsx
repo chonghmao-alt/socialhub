@@ -498,7 +498,60 @@ const SocialHub: React.FC = () => {
 
   // ==================== 帖子操作 ====================
 
-  const uploadMedia = async (file: File): Promise<MediaAsset> => {
+  // 上传前给图片烘焙平铺斜纹水印（与图卡水印同风格：-20°、交错平铺、低透明度）
+  const applyImageWatermark = async (file: File, text: string): Promise<File> => {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions)
+      const scale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height))
+      const w = Math.max(1, Math.round(bitmap.width * scale))
+      const h = Math.max(1, Math.round(bitmap.height * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return file
+      ctx.drawImage(bitmap, 0, 0, w, h)
+      const fontSize = Math.max(16, Math.round(w / 26))
+      ctx.font = `600 ${fontSize}px -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif`
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)'
+      ctx.textBaseline = 'middle'
+      const angle = (-20 * Math.PI) / 180
+      ctx.translate(w / 2, h / 2)
+      ctx.rotate(angle)
+      const diag = Math.sqrt(w * w + h * h)
+      const stepX = fontSize * (text.length + 4)
+      const stepY = fontSize * 5
+      let row = 0
+      for (let y = -diag / 2; y <= diag / 2; y += stepY) {
+        const offset = row % 2 ? stepX / 2 : 0
+        for (let x = -diag / 2; x <= diag / 2; x += stepX) {
+          ctx.fillText(text, x + offset, y)
+        }
+        row += 1
+      }
+      const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg'
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.92))
+      if (!blob) return file
+      const base = file.name.replace(/\.[^.]+$/, '')
+      return new File([blob], `${base}.${type === 'image/png' ? 'png' : 'jpg'}`, { type })
+    } catch {
+      // 解码失败（HEIC 等）回退原图
+      return file
+    }
+  }
+
+  const uploadMedia = async (rawFile: File): Promise<MediaAsset> => {
+    let file = rawFile
+    const watermarkText = editingPersona?.name || ''
+    if (
+      isXhsNote &&
+      editorCardConfig.with_watermark &&
+      watermarkText &&
+      rawFile.type.startsWith('image/') &&
+      rawFile.type !== 'image/gif'
+    ) {
+      file = await applyImageWatermark(rawFile, watermarkText)
+    }
     const formData = new FormData()
     formData.append('file', file)
     const token = readAuthToken()
@@ -510,7 +563,7 @@ const SocialHub: React.FC = () => {
     const data = await response.json()
     if (!response.ok) {
       if (response.status === 401) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
-      throw new Error(`上传“${file.name}”失败：${data.detail || `媒体上传失败 ${response.status}`}`)
+      throw new Error(`上传“${rawFile.name}”失败：${data.detail || `媒体上传失败 ${response.status}`}`)
     }
     return data.data as MediaAsset
   }
@@ -2171,7 +2224,7 @@ const SocialHub: React.FC = () => {
                   <div className="editor-field"><label>封面副标题 <span>印在封面图卡上，可留空</span></label><Input placeholder="一句话钩子" maxLength={40} value={editorCardConfig.cover_sub} onChange={(e) => updateCardConfig({ cover_sub: e.target.value })} /></div>
                   <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
                   <div className="editor-field"><label>署名 <span>图卡页脚</span></label><Input maxLength={120} value={editorCardConfig.brand} onChange={(e) => updateCardConfig({ brand: e.target.value })} /></div>
-                  <div className="editor-field"><label>附加图卡</label><div className="card-studio__toggles"><span>免责卡 <Switch size="small" checked={editorCardConfig.with_disclaimer} onChange={(v) => updateCardConfig({ with_disclaimer: v })} /></span><span>标签卡 <Switch size="small" checked={editorCardConfig.with_tags_card} onChange={(v) => updateCardConfig({ with_tags_card: v })} /></span></div></div>
+                  <div className="editor-field"><label>附加图卡</label><div className="card-studio__toggles"><span>免责卡 <Switch size="small" checked={editorCardConfig.with_disclaimer} onChange={(v) => updateCardConfig({ with_disclaimer: v })} /></span><span>标签卡 <Switch size="small" checked={editorCardConfig.with_tags_card} onChange={(v) => updateCardConfig({ with_tags_card: v })} /></span><span>水印 <Switch size="small" checked={editorCardConfig.with_watermark} onChange={(v) => updateCardConfig({ with_watermark: v })} /></span></div></div>
                 </>}
                 <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? <>检查红线词（点击定位）：{renderTabooHits()}</> : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '图卡与排版顺序见右侧「排版顺序与导出」'}</div></div>
               </section>

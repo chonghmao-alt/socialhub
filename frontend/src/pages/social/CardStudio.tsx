@@ -22,6 +22,7 @@ export interface CardConfig {
   brand: string
   with_disclaimer: boolean
   with_tags_card: boolean
+  with_watermark: boolean
   order: string[]
 }
 
@@ -32,6 +33,7 @@ export const DEFAULT_CARD_CONFIG: CardConfig = {
   brand: 'Founder of OptionsOnSpot',
   with_disclaimer: true,
   with_tags_card: true,
+  with_watermark: true,
   order: [],
 }
 
@@ -44,6 +46,7 @@ export const normalizeCardConfig = (raw: unknown): CardConfig => {
     brand: typeof config.brand === 'string' ? config.brand : DEFAULT_CARD_CONFIG.brand,
     with_disclaimer: config.with_disclaimer !== false,
     with_tags_card: config.with_tags_card !== false,
+    with_watermark: config.with_watermark !== false,
     order: Array.isArray(config.order) ? config.order.filter((k): k is string => typeof k === 'string') : [],
   }
 }
@@ -234,6 +237,45 @@ const Footer: React.FC<{ theme: Theme; brand: string; category?: string | null; 
   )
 }
 
+// 平铺斜纹防盗水印：人设名半透明重复铺满整卡，随导出 PNG 一起画入
+const WatermarkLayer: React.FC<{ theme: Theme; text: string }> = ({ theme, text }) => {
+  if (!text || !text.trim()) return null
+  return (
+    <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' }}>
+      <div
+        style={{
+          position: 'absolute',
+          top: '50%',
+          left: '50%',
+          width: '170%',
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '96px 72px',
+          justifyContent: 'center',
+          transform: 'translate(-50%, -50%) rotate(-20deg)',
+        }}
+      >
+        {Array.from({ length: 28 }).map((_, i) => (
+          <span
+            key={i}
+            style={{
+              color: theme.text,
+              opacity: 0.06,
+              fontSize: 24,
+              fontWeight: 600,
+              whiteSpace: 'nowrap',
+              fontFamily: FONT_STACK,
+              transform: `translateX(${i % 2 ? 64 : 0}px)`,
+            }}
+          >
+            {text}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 const CardView: React.FC<{
   spec: CardSpec
   theme: Theme
@@ -242,9 +284,10 @@ const CardView: React.FC<{
   coverSub: string
   tags: string[]
   disclaimer: string
+  withWatermark?: boolean
   category?: string | null
   categorySeq?: number | null
-}> = ({ spec, theme, personaName, brand, coverSub, tags, disclaimer, category, categorySeq }) => {
+}> = ({ spec, theme, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq }) => {
   const base: React.CSSProperties = {
     width: CARD_W,
     height: CARD_H,
@@ -262,6 +305,7 @@ const CardView: React.FC<{
     return (
       <div style={base}>
         <div style={decorStyle(theme)} />
+        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
         <Header theme={theme} personaName={personaName} />
         <div style={{ position: 'absolute', top: '38%', left: 44, right: 44, transform: 'translateY(-50%)' }}>
           <div style={{ width: 56, height: 6, background: theme.accent, marginBottom: 28 }} />
@@ -284,6 +328,7 @@ const CardView: React.FC<{
     return (
       <div style={base}>
         <div style={decorStyle(theme)} />
+        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
         <Header theme={theme} personaName={personaName} />
         <div style={{ position: 'absolute', left: 44, right: 44, top: 140, bottom: 80, display: 'flex', flexDirection: 'column', justifyContent: 'flex-start' }}>
           <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
@@ -309,6 +354,7 @@ const CardView: React.FC<{
     return (
       <div style={base}>
         <div style={decorStyle(theme)} />
+        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
         <Header theme={theme} personaName={personaName} />
         <div style={{ marginTop: 60, display: 'flex', flexWrap: 'wrap', gap: 16, alignContent: 'flex-start' }}>
           {tags.map((t) => (
@@ -336,6 +382,7 @@ const CardView: React.FC<{
   return (
     <div style={base}>
       <div style={decorStyle(theme)} />
+        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
       <Header theme={theme} personaName={personaName} />
       <div style={{ position: 'absolute', top: '42%', left: 44, right: 44, transform: 'translateY(-50%)' }}>
         <div style={{ fontSize: 30, fontWeight: 700, color: theme.accent, marginBottom: 24 }}>风险提示</div>
@@ -384,7 +431,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
   const [exporting, setExporting] = useState(false)
   const [zoomCard, setZoomCard] = useState<number | null>(null)
   const [zoomImage, setZoomImage] = useState<string | null>(null)
-  const [device, setDevice] = useState<Device>('mobile')
+  const [device, setDevice] = useState<Device>('desktop')
   const [slideIdx, setSlideIdx] = useState(0)
   const [expanded, setExpanded] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -395,7 +442,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
   const touchX = useRef<number | null>(null)
 
   const { persona_id: personaId, title, body, tags, pillar, pillar_seq: pillarSeq } = value
-  const { generate_cards: generateCards, theme: themeId, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, order } = config
+  const { generate_cards: generateCards, theme: themeId, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
 
@@ -470,6 +517,7 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
       coverSub={coverSub}
       tags={tags}
       disclaimer={disclaimer}
+      withWatermark={withWatermark}
       category={pillar}
       categorySeq={pillarSeq}
     />
