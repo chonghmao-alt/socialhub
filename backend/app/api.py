@@ -725,7 +725,7 @@ def _build_generate_prompt(persona: SocialPersona, topic: str, pillar: Optional[
         f'avoid these words: {persona.taboo_words or "[]"}\n'
         f'Output format: first line is the title (prefix "TITLE: "), '
         f'then the body, then a line of tags (prefix "TAGS: "). '
-        f'Do NOT append any disclaimer, it will be added automatically.'
+        f'Do NOT append any disclaimer; it is rendered separately as a risk-notice card.'
     )
     user = f'Platform format: {platform_hint}\nTopic: {topic}\nPillar: {pillar or "auto"}'
     return [
@@ -809,9 +809,9 @@ async def generate_post(payload: GenerateIn, db: Session = Depends(get_db)):
         persona, payload.topic, payload.pillar,
     )
 
+    # 免责声明不写入正文：由前端免责卡（card_config.with_disclaimer）单独呈现，
+    # 否则正文卡与免责卡会重复，且占用正文分卡预算。
     body = parsed['body']
-    if persona.disclaimer and persona.disclaimer not in body:
-        body = f"{body}\n\n{persona.disclaimer}".strip()
 
     post = SocialPost(
         persona_id=persona.id,

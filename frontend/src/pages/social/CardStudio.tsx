@@ -95,41 +95,73 @@ const MONO_STACK = "'SF Mono', Menlo, Consolas, monospace"
 
 // ==================== 正文自动分卡 ====================
 
+// 容量按「行」预算：620x827 卡片、padding 44、30px/1.75 行高下，正文安全容量约 9 行
+// （Footer 是 absolute 定位不占流，超出不会挤开页脚，而是压在页脚上或被 overflow:hidden 裁掉）
+const MAX_LINES = 9
+const CHARS_PER_LINE = 17
+// 字符上限作为第二道保险，防止长英文/数字串绕过行数估算
 const MAX_CHUNK = 150
 
+// 空行是段落边界标记（合并时用 \n\n），渲染成 CSS 间距而非真实空行，不占行数容量
+const estLines = (s: string): number =>
+  s.split('\n').reduce((n, line) => n + (line.trim() ? Math.max(1, Math.ceil([...line].length / CHARS_PER_LINE)) : 0), 0)
+
+const fitsCard = (s: string): boolean => estLines(s) <= MAX_LINES && s.length <= MAX_CHUNK
+
+const hardSplit = (s: string): string[] => {
+  const limit = CHARS_PER_LINE * MAX_LINES
+  const chars = [...s]
+  const out: string[] = []
+  for (let i = 0; i < chars.length; i += limit) out.push(chars.slice(i, i + limit).join(''))
+  return out
+}
+
 const splitLongParagraph = (p: string): string[] => {
-  if (p.length <= MAX_CHUNK) return [p]
-  const sentences = p.replace(/([。！？!?；;])/g, '$1\u0001').split('\u0001')
+  if (fitsCard(p)) return [p]
+  const sentences = p.replace(/([。！？!?；;])/g, '$1\u0001').split('\u0001').filter(Boolean)
   const chunks: string[] = []
   let cur = ''
-  for (const s of sentences) {
-    if (cur && (cur + s).length > MAX_CHUNK) {
-      chunks.push(cur.trim())
-      cur = s
-    } else {
-      cur += s
-    }
+  const flush = () => {
+    if (cur.trim()) chunks.push(cur.trim())
+    cur = ''
   }
-  if (cur.trim()) chunks.push(cur.trim())
+  for (const s of sentences) {
+    if (!fitsCard(s)) {
+      // 单句就超容量（缺标点的长句）：硬切，避免溢出被裁
+      flush()
+      chunks.push(...hardSplit(s))
+      continue
+    }
+    if (cur && !fitsCard(cur + s)) flush()
+    cur += s
+  }
+  flush()
   return chunks
 }
 
 const splitBody = (body: string): string[] => {
-  let paras = body.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean)
-  if (paras.length <= 1) {
-    paras = body.split(/\n/).map((s) => s.trim()).filter(Boolean)
-  }
   const chunks: string[] = []
-  for (const p of paras) {
-    for (const piece of splitLongParagraph(p)) {
-      // 相邻短段合并填充，避免卡片过空
-      const last = chunks[chunks.length - 1]
-      if (last && last.length + piece.length + 1 <= MAX_CHUNK) {
-        chunks[chunks.length - 1] = `${last}\n${piece}`
-      } else {
-        chunks.push(piece)
+  // `---` 是硬分页标记：正文里单独写一行即可强制断开，用于保护语义边界
+  for (const block of body.split(/\n\s*---\s*\n/)) {
+    let paras = block.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean)
+    if (paras.length <= 1) {
+      paras = block.split(/\n/).map((s) => s.trim()).filter(Boolean)
+    }
+    let cur = ''
+    for (const p of paras) {
+      for (const piece of splitLongParagraph(p)) {
+        // 容量贪心：能放进当前卡就放，放不下才开新卡。
+        // 正文统一 30px 字号，卡片留白只能靠合并填满，所以不设语义保护。
+        const next = cur ? `${cur}\n\n${piece}` : piece
+        if (cur && !fitsCard(next)) {
+          chunks.push(cur)
+          cur = piece
+        } else {
+          cur = next
+        }
       }
     }
+    if (cur) chunks.push(cur)
   }
   return chunks
 }
@@ -248,18 +280,25 @@ const CardView: React.FC<{
   }
 
   if (spec.kind === 'content') {
+    // 全部顶部对齐：序号与首行位置固定，翻页节奏稳定
     return (
       <div style={base}>
         <div style={decorStyle(theme)} />
         <Header theme={theme} personaName={personaName} />
-        <div style={{ marginTop: 34, display: 'flex', gap: 20, alignItems: 'flex-start' }}>
-          <span style={{ color: theme.accent, fontSize: 44, fontWeight: 800, fontFamily: MONO_STACK, lineHeight: 1 }}>
-            {String((spec.index ?? 0) + 1).padStart(2, '0')}
-          </span>
-          <span style={{ width: 3, alignSelf: 'stretch', background: theme.accent, opacity: 0.55, flexShrink: 0 }} />
-        </div>
-        <div style={{ marginTop: 30, fontSize: 30, lineHeight: 1.75, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-          {spec.text}
+        <div style={{ position: 'absolute', left: 44, right: 44, top: 140, bottom: 80, display: 'flex', flexDirection: 'column', justifyContent: 'flex-start' }}>
+          <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
+            <span style={{ color: theme.accent, fontSize: 44, fontWeight: 800, fontFamily: MONO_STACK, lineHeight: 1 }}>
+              {String((spec.index ?? 0) + 1).padStart(2, '0')}
+            </span>
+            <span style={{ width: 3, alignSelf: 'stretch', background: theme.accent, opacity: 0.55, flexShrink: 0 }} />
+          </div>
+          <div style={{ marginTop: 30, fontSize: 30, lineHeight: 1.75 }}>
+            {(spec.text || '').split('\n\n').map((para, i) => (
+              <div key={i} style={{ marginTop: i === 0 ? 0 : 18, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {para}
+              </div>
+            ))}
+          </div>
         </div>
         <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
       </div>
