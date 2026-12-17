@@ -15,6 +15,7 @@ import {
   Select,
   Segmented,
   Space,
+  Switch,
   Table,
   Tabs,
   Tag,
@@ -23,7 +24,7 @@ import {
 } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio, { DEFAULT_CARD_CONFIG, normalizeCardConfig, type CardConfig } from './social/CardStudio'
+import CardStudio, { DEFAULT_CARD_CONFIG, normalizeCardConfig, THEMES, type CardConfig } from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -1385,6 +1386,7 @@ const SocialHub: React.FC = () => {
   }
   const editingPersona = personas.find((persona) => persona.id === postDrawer?.persona_id)
   const editorCardConfig = normalizeCardConfig(postDrawer?.card_config)
+  const updateCardConfig = (patch: Partial<CardConfig>) => setPostDrawer((prev) => prev ? { ...prev, card_config: { ...normalizeCardConfig(prev.card_config), ...patch } } : prev)
   const editingAccount = accounts.find((account) => account.id === editingPersona?.account_id)
   const editingPlatform = platforms.find((platform) => platform.id === editingAccount?.platform_id)
   const isXhsNote = editingPlatform?.code === 'xhs'
@@ -2056,7 +2058,13 @@ const SocialHub: React.FC = () => {
                   {postDrawer.note_type === 'long_text' && <small className="editor-long-note">长文内容按纯文本保存；当前不提供富文本排版和博客发布功能。</small>}
                 </div>
                 <div className="editor-field"><label>话题标签</label><Select mode="tags" placeholder="输入后回车添加标签" value={postDrawer.tags || []} onChange={(tags) => setPostDrawer({ ...postDrawer, tags })} open={false} suffixIcon={null} /></div>
-                {isXhsNote && postDrawer.note_type === 'image_text' && <div className="editor-field"><label>封面创意 <span>选填</span></label><Input placeholder="为图卡封面留下一句视觉提示" value={postDrawer.cover_note || ''} onChange={(event) => setPostDrawer({ ...postDrawer, cover_note: event.target.value })} /></div>}
+                {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' && <>
+                  <div className="editor-field"><label>封面副标题 <span>印在封面图卡上，可留空</span></label><Input placeholder="一句话钩子" maxLength={40} value={editorCardConfig.cover_sub} onChange={(e) => updateCardConfig({ cover_sub: e.target.value })} /></div>
+                  <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
+                  <div className="editor-field"><label>署名 <span>图卡页脚</span></label><Input maxLength={120} value={editorCardConfig.brand} onChange={(e) => updateCardConfig({ brand: e.target.value })} /></div>
+                  <div className="editor-field"><label>附加图卡</label><div className="card-studio__toggles"><span>免责卡 <Switch size="small" checked={editorCardConfig.with_disclaimer} onChange={(v) => updateCardConfig({ with_disclaimer: v })} /></span><span>标签卡 <Switch size="small" checked={editorCardConfig.with_tags_card} onChange={(v) => updateCardConfig({ with_tags_card: v })} /></span></div></div>
+                </>}
+                <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '图卡与排版顺序见右侧「排版顺序与导出」'}</div></div>
               </section>
               <aside className="editor-preview-column">
                 <div className="editor-preview-heading"><div><span className="studio-eyebrow">LIVE PREVIEW</span><h3>{!isXhsNote ? '帖子预览' : postDrawer.note_type === 'video' ? '视频笔记预览' : postDrawer.note_type === 'long_text' ? '长文阅读预览' : '发布效果预览'}</h3></div><span className={liveTabooHits.length ? 'editor-check is-warning' : 'editor-check'}><i />{liveTabooHits.length ? '需检查' : '文案检查通过'}</span></div>
@@ -2067,18 +2075,17 @@ const SocialHub: React.FC = () => {
                     value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [] }}
                     images={previewImages}
                     config={editorCardConfig}
-                    onConfigChange={(patch) => setPostDrawer((prev) => prev ? { ...prev, card_config: { ...normalizeCardConfig(prev.card_config), ...patch } } : prev)}
+                    onConfigChange={updateCardConfig}
                   />
                 ) : (
                   <div className="editor-phone">
                     <div className="editor-phone__top"><span className="editor-phone__avatar">{editingPersona?.name?.slice(0, 1) || 'S'}</span><strong>{editingPersona?.name || '你的账号'}</strong><span>关注</span></div>
                     {isXhsNote && postDrawer.note_type === 'video' && (postDrawer.media_assets || []).filter((asset) => asset.media_type === 'video').map((asset) => mediaPreviewUrls[asset.id] ? <video key={asset.id} className="editor-phone__video" src={mediaPreviewUrls[asset.id]} controls /> : null)}
                     {isXhsNote && pendingMedia.filter(isVideoFile).map((file, index) => { const key = `pending-${index}-${file.name}-${file.lastModified}`; return mediaPreviewUrls[key] ? <video key={key} className="editor-phone__video" src={mediaPreviewUrls[key]} controls /> : null })}
-                    <div className="editor-phone__content"><h3>{postDrawer.title || '内容标题预览'}</h3><p className={postDrawer.note_type === 'long_text' ? 'editor-phone__long-copy' : ''}>{postDrawer.body || (postDrawer.note_type === 'video' ? '添加视频说明，预览将显示在这里。' : '写下正文后，你的内容预览会显示在这里。')}</p>{postDrawer.cover_note && <div className="editor-cover-note"><PictureOutlined /> 封面灵感：{postDrawer.cover_note}</div>}{(postDrawer.tags || []).length > 0 && <div className="editor-phone__tags">{postDrawer.tags?.map((tag) => <span key={tag}>#{tag}</span>)}</div>}</div>
+                    <div className="editor-phone__content"><h3>{postDrawer.title || '内容标题预览'}</h3><p className={postDrawer.note_type === 'long_text' ? 'editor-phone__long-copy' : ''}>{postDrawer.body || (postDrawer.note_type === 'video' ? '添加视频说明，预览将显示在这里。' : '写下正文后，你的内容预览会显示在这里。')}</p>{(postDrawer.tags || []).length > 0 && <div className="editor-phone__tags">{postDrawer.tags?.map((tag) => <span key={tag}>#{tag}</span>)}</div>}</div>
                     <div className="editor-phone__footer"><span>♡　评论　↗</span><small>{isXhsNote ? '最终发布请在小红书内完成' : '发布效果请以平台实际展示为准'}</small></div>
                   </div>
                 )}
-                <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? `检查红线词：${liveTabooHits.join('、')}` : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '可在「图卡设置与排版顺序」中调整配图'}</div></div>
               </aside>
             </div>
           </div>

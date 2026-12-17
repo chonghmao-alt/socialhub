@@ -359,7 +359,6 @@ body,
 .editor-phone__content { min-height: 250px; padding: 17px 16px; }
 .editor-phone__content h3 { margin: 0 0 12px; color: #eef2ef; font-size: 15px; font-weight: 650; line-height: 1.5; }
 .editor-phone__content p { overflow: hidden; display: -webkit-box; margin: 0; color: #bac4bf; font-size: 11px; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 10; }
-.editor-cover-note { display: flex; gap: 6px; margin-top: 12px; padding: 8px; border-radius: 7px; background: #1d2724; color: #9bc9b1; font-size: 10px; }
 .editor-phone__tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 13px; }
 .editor-phone__tags span { color: #82d8b5; font-size: 10px; }
 .editor-phone__footer { display: flex; justify-content: space-between; gap: 8px; padding: 11px 14px; border-top: 1px solid #252e2e; color: #87928d; font-size: 10px; }
@@ -474,7 +473,7 @@ body,
   .post-editor-drawer .ant-drawer-body { padding: 18px 14px; }
 }
 
-.card-studio__settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 12px; padding: 14px; border: 1px solid #293231; border-radius: 10px; background: #121819; }
+.card-studio__settings { display: flex; justify-content: flex-end; gap: 8px; }
 .card-studio__setting { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
 .card-studio__setting > label { color: #83918a; font-size: 10px; font-weight: 650; }
 .card-studio__themes { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -483,10 +482,8 @@ body,
 .card-studio__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; align-self: end; }
 .card-studio__meta { color: #7a8881; font-size: 10px; line-height: 1.6; }
 .card-studio__meta .is-warning { color: #eaa39e; }
-.card-studio__settings.is-disabled { opacity: .45; pointer-events: none; }
 
 @media (max-width: 1100px) {
-  .card-studio__settings { grid-template-columns: 1fr; }
   .card-studio__actions { justify-content: flex-start; }
 }
 
@@ -696,7 +693,6 @@ body,
 .editor-phone__avatar { background: #e8f5ed !important; color: #087a56 !important; }
 .editor-phone__top > span:last-child { border-color: #a9d2bc !important; color: #287351 !important; }
 .editor-phone__content p,.editor-phone__footer { color: #52635a !important; }
-.editor-cover-note { background: #f0f8f3 !important; color: #287351 !important; }
 .editor-phone__tags span { color: #2674b8 !important; }
 .editor-review { color: #52635a !important; }
 .editor-media-field,.card-studio__settings,.pp-settings__toggle,.pp-order { border-color: #dfe8e3 !important; background: #fff !important; }
