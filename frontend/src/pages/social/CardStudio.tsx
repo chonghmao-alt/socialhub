@@ -154,6 +154,21 @@ const cardLabelOf = (spec: CardSpec): string => {
   return '免责卡'
 }
 
+// 封面标题自适应字号：优先一行放下；多行时保证每行 ≥2 字，避免「了」这类单字孤行
+const coverTitleFontSize = (text: string): number => {
+  const chars = [...(text || '')]
+  const inner = CARD_W - 88
+  for (let size = 58; size >= 30; size -= 2) {
+    const perLine = Math.floor(inner / size)
+    if (perLine <= 0) continue
+    if (chars.length <= perLine) return size
+    const lines = Math.ceil(chars.length / perLine)
+    const lastLine = chars.length - (lines - 1) * perLine
+    if (lines <= 3 && lastLine >= 2) return size
+  }
+  return 30
+}
+
 const decorStyle = (theme: Theme): React.CSSProperties => ({
   position: 'absolute',
   inset: 0,
@@ -211,7 +226,7 @@ const CardView: React.FC<{
         <Header theme={theme} personaName={personaName} />
         <div style={{ position: 'absolute', top: '38%', left: 44, right: 44, transform: 'translateY(-50%)' }}>
           <div style={{ width: 56, height: 6, background: theme.accent, marginBottom: 28 }} />
-          <div style={{ fontSize: 58, fontWeight: 800, lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+          <div style={{ fontSize: coverTitleFontSize(spec.text || ''), fontWeight: 800, lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {spec.text}
           </div>
           {coverSub && (

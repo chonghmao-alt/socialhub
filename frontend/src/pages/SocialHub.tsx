@@ -2023,17 +2023,18 @@ const SocialHub: React.FC = () => {
 
                 {isXhsNote && <div className="editor-field editor-media-field">
                   <label>{postDrawer.note_type === 'video' ? '视频素材' : '图片素材'} <span>{postDrawer.note_type === 'video' ? 'MP4 / MOV / WebM · 单个不超过 300 MB' : 'JPG / PNG / WebP · 单张 20 MB，最多 18 张，合计 100 MB'}</span></label>
-                  <Upload.Dragger
+                  <Upload
                     accept={postDrawer.note_type === 'video' ? 'video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm' : 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp'}
                     multiple={postDrawer.note_type !== 'video'}
                     showUploadList={false}
                     beforeUpload={(file) => queueMedia(file)}
                     className="editor-media-uploader"
                   >
-                    <p className="ant-upload-drag-icon">{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />}</p>
-                    <p className="ant-upload-text">点击或拖拽{postDrawer.note_type === 'video' ? '视频' : '图片'}到此处</p>
-                    <p className="ant-upload-hint">文件在点击「保存草稿」时上传并关联到笔记</p>
-                  </Upload.Dragger>
+                    <Button icon={postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />}>
+                      添加{postDrawer.note_type === 'video' ? '视频' : '图片'}
+                    </Button>
+                  </Upload>
+                  <small className="editor-media-hint">可多次添加，保存草稿时统一上传并关联到笔记</small>
                   <div className="editor-media-grid">
                     {(postDrawer.media_assets || []).map((asset) => (
                       <div className="editor-media-item" key={asset.id}>

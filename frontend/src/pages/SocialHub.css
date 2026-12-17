@@ -564,12 +564,9 @@ body,
 .pp-order__item .ant-btn { padding-inline: 6px; }
 .unified-editor .editor-fields { padding: 4px 0 18px; }
 .editor-media-field { padding: 14px; border: 1px solid #293432; border-radius: 10px; background: #121819; }
-.editor-media-uploader.ant-upload-wrapper .ant-upload-drag { min-height: 118px; border-color: #354541; border-radius: 9px; background: #151d1d; }
-.editor-media-uploader.ant-upload-wrapper .ant-upload-drag:hover { border-color: #76c9a6; }
-.editor-media-uploader .ant-upload-drag-icon { margin-bottom: 8px; }
-.editor-media-uploader .ant-upload-drag-icon .anticon { color: #88dabb; font-size: 24px; }
-.editor-media-uploader .ant-upload-text { color: #c5d0ca !important; font-size: 11px !important; }
-.editor-media-uploader .ant-upload-hint { color: #76847e !important; font-size: 9px !important; }
+.editor-media-uploader .ant-upload-wrapper,
+.editor-media-uploader .ant-upload { display: inline-flex; }
+.editor-media-hint { display: block; margin-top: 8px; color: #76847e; font-size: 9px; }
 .editor-media-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
 .editor-media-item { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; padding: 7px; border: 1px solid #2c3935; border-radius: 8px; background: #171f1e; }
 .editor-media-item > img,.editor-media-item > video,.editor-media-placeholder { display: grid; width: 58px; height: 48px; place-items: center; overflow: hidden; border-radius: 5px; background: #202b28; color: #8bd7b4; object-fit: cover; }
@@ -696,9 +693,7 @@ body,
 .editor-phone__tags span { color: #2674b8 !important; }
 .editor-review { color: #52635a !important; }
 .editor-media-field,.card-studio__settings,.pp-settings__toggle,.pp-order { border-color: #dfe8e3 !important; background: #fff !important; }
-.editor-media-uploader.ant-upload-wrapper .ant-upload-drag { border-color: #cbdcd2 !important; background: #f8fbf9 !important; }
-.editor-media-uploader.ant-upload-wrapper .ant-upload-drag:hover { border-color: #67b58d !important; }
-.editor-media-uploader .ant-upload-drag-icon .anticon,.editor-media-item > img,.editor-media-item > video,.editor-media-placeholder { color: #218357 !important; }
+.editor-media-hint,.editor-media-item > img,.editor-media-item > video,.editor-media-placeholder { color: #218357 !important; }
 .editor-media-item { border-color: #e1e9e4 !important; background: #fbfdfc !important; }
 .editor-media-item > img,.editor-media-item > video,.editor-media-placeholder { background: #eff6f2 !important; }
 
@@ -749,4 +744,4 @@ body,
 .post-editor-drawer .pp-order__head strong,
 .post-editor-drawer .pp-order__meta strong { color: #26372f !important; }
 .post-editor-drawer .pp-gallery__empty { color: #65756c !important; }
-.post-editor-drawer .editor-media-uploader.ant-upload-wrapper .ant-upload-drag { border-color: #cbdcd2 !important; background: #f8fbf9 !important; }
+
