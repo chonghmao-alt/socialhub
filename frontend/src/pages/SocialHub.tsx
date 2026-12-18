@@ -19,18 +19,20 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   Upload,
 } from 'antd'
 import type { InputRef } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio, { DEFAULT_CARD_CONFIG, normalizeCardConfig, THEMES, type CardConfig } from './social/CardStudio'
+import CardStudio, { DEFAULT_CARD_CONFIG, normalizeCardConfig, THEMES, type CardConfig, type CardStudioHandle } from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
+  FolderOpenOutlined,
   PlusOutlined,
   RocketOutlined,
   SendOutlined,
@@ -260,6 +262,8 @@ const SocialHub: React.FC = () => {
   const [pendingMedia, setPendingMedia] = useState<File[]>([])
   const [mediaPreviewUrls, setMediaPreviewUrls] = useState<Record<string, string>>({})
   const [savingPost, setSavingPost] = useState(false)
+  const [bundlePacking, setBundlePacking] = useState(false)
+  const cardStudioRef = useRef<CardStudioHandle>(null)
 
   // 访问令牌弹窗
   const [tokenModal, setTokenModal] = useState(false)
@@ -497,6 +501,16 @@ const SocialHub: React.FC = () => {
   }
 
   // ==================== 帖子操作 ====================
+
+  // 复制发布文案：标题 + 空行 + 正文 + 空行 + 话题标签，直接可粘进小红书输入框
+  const copyPublishCaption = () => {
+    if (!postDrawer) return
+    const text = `${postDrawer.title || ''}\n\n${postDrawer.body || ''}${(postDrawer.tags || []).length ? `\n\n${(postDrawer.tags || []).map((t) => `#${t}`).join(' ')}` : ''}`
+    navigator.clipboard
+      .writeText(text)
+      .then(() => message.success('已复制标题+正文+标签'))
+      .catch(() => message.error('复制失败'))
+  }
 
   // 上传前给图片烘焙平铺斜纹水印（与图卡水印同风格：-20°、交错平铺、低透明度）
   const applyImageWatermark = async (file: File, text: string): Promise<File> => {
@@ -2145,7 +2159,7 @@ const SocialHub: React.FC = () => {
         onClose={requestCloseEditor}
         width={1360}
         className="post-editor-drawer"
-        extra={<Space>{liveTabooHits.length > 0 && <Tag color="red">红线词 {liveTabooHits.length}</Tag>}<Button type="primary" icon={<CheckOutlined />} loading={savingPost} onClick={savePost}>保存草稿</Button></Space>}
+        extra={<Space>{liveTabooHits.length > 0 && <Tag color="red">红线词 {liveTabooHits.length}</Tag>}<Tooltip title={postDrawer?.id ? '按轮播顺序归档素材+文案到服务器并下载 zip' : '请先保存草稿'}><Button icon={<FolderOpenOutlined />} loading={bundlePacking} disabled={!postDrawer?.id} onClick={async () => { setBundlePacking(true); try { await cardStudioRef.current?.createPublishBundle() } finally { setBundlePacking(false) } }}>一键发布包</Button></Tooltip><Button type="primary" icon={<CheckOutlined />} loading={savingPost} onClick={savePost}>保存草稿</Button></Space>}
       >
         {postDrawer && (
           <div className="unified-editor">
@@ -2178,7 +2192,7 @@ const SocialHub: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="editor-field"><label>{postDrawer.note_type === 'video' ? '视频描述' : postDrawer.note_type === 'long_text' ? '长文正文' : '正文'} <span>{(postDrawer.body || '').length} 字</span></label>
+                <div className="editor-field"><label>{postDrawer.note_type === 'video' ? '视频描述' : postDrawer.note_type === 'long_text' ? '长文正文' : '正文'} <span>{(postDrawer.body || '').length} 字</span><Tooltip title="复制发布文案（标题+正文+标签）"><Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制发布文案" onClick={copyPublishCaption} /></Tooltip></label>
                   <div className="editor-highlightwrap">
                     <div className={`editor-highlight-backdrop editor-highlight-backdrop--body${postDrawer.note_type === 'long_text' ? ' editor-highlight-backdrop--long' : ''}`} ref={(el) => { bodyBackdropRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} aria-hidden="true">{renderHighlightedText(postDrawer.body || '')}</div>
                     <TextArea ref={(el) => { bodyTextareaRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} className={`editor-body-input ${postDrawer.note_type === 'long_text' ? 'editor-body-input--long' : ''}`} placeholder={postDrawer.note_type === 'video' ? '补充视频说明、拍摄背景或内容摘要' : '写下你的内容。空行可以分段，让阅读更轻松。'} value={postDrawer.body} onChange={(event) => setPostDrawer({ ...postDrawer, body: event.target.value })} onScroll={syncBackdrops} rows={postDrawer.note_type === 'long_text' ? 28 : postDrawer.note_type === 'video' ? 8 : 14} />
@@ -2221,6 +2235,7 @@ const SocialHub: React.FC = () => {
                   </div>
                 </div>}
                 {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' && <>
+                  <div className="editor-field"><label>封面主标题 <span>印在封面图卡上的钩子，留空则用笔记标题</span></label><Input placeholder="留空则用笔记标题" maxLength={40} value={editorCardConfig.cover_title} onChange={(e) => updateCardConfig({ cover_title: e.target.value })} /></div>
                   <div className="editor-field"><label>封面副标题 <span>印在封面图卡上，可留空</span></label><Input placeholder="一句话钩子" maxLength={40} value={editorCardConfig.cover_sub} onChange={(e) => updateCardConfig({ cover_sub: e.target.value })} /></div>
                   <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
                   <div className="editor-field"><label>署名 <span>图卡页脚</span></label><Input maxLength={120} value={editorCardConfig.brand} onChange={(e) => updateCardConfig({ brand: e.target.value })} /></div>
@@ -2232,9 +2247,10 @@ const SocialHub: React.FC = () => {
                 <div className="editor-preview-heading"><div><span className="studio-eyebrow">LIVE PREVIEW</span><h3>{!isXhsNote ? '帖子预览' : postDrawer.note_type === 'video' ? '视频笔记预览' : postDrawer.note_type === 'long_text' ? '长文阅读预览' : '发布效果预览'}</h3></div><span className={liveTabooHits.length ? 'editor-check is-warning' : 'editor-check'}><i />{liveTabooHits.length ? '需检查' : '文案检查通过'}</span></div>
                 {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' ? (
                   <CardStudio
+                    ref={cardStudioRef}
                     key={`${postDrawer.id || 'new'}-${postDrawer.persona_id}`}
                     personas={personas}
-                    value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [], pillar: postDrawer.pillar || null, pillar_seq: postDrawer.pillar_seq ?? null }}
+                    value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, post_id: postDrawer.id ?? null, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [], pillar: postDrawer.pillar || null, pillar_seq: postDrawer.pillar_seq ?? null }}
                     images={previewImages}
                     config={editorCardConfig}
                     onConfigChange={updateCardConfig}

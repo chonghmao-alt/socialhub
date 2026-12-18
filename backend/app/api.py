@@ -13,14 +13,17 @@ P0 原型范围:
 
 import json
 import logging
+import mimetypes
 import os
 import pathlib
 import re
+import secrets
 import uuid
+import zipfile
 from datetime import date, datetime, timedelta
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
@@ -36,7 +39,7 @@ from .models import (
     SocialPost,
     SocialPublishRecord,
 )
-from .auth import require_admin
+from .auth import AUTH_TOKEN, require_admin
 
 logger = logging.getLogger(__name__)
 
@@ -133,10 +136,12 @@ def _serialize_card_config(config: Optional[dict]) -> Optional[str]:
     normalized = {
         'generate_cards': bool(config.get('generate_cards', True)),
         'theme': config.get('theme') if config.get('theme') in _CARD_THEMES else 'midnight',
+        'cover_title': str(config.get('cover_title') or '')[:40],
         'cover_sub': str(config.get('cover_sub') or '')[:40],
         'brand': str(config.get('brand') or '')[:120],
         'with_disclaimer': bool(config.get('with_disclaimer', True)),
         'with_tags_card': bool(config.get('with_tags_card', True)),
+        'with_watermark': bool(config.get('with_watermark', True)),
         'order': order,
     }
     return json.dumps(normalized, ensure_ascii=False)
@@ -579,6 +584,91 @@ async def delete_media(media_id: str, db: Session = Depends(get_db)):
     if path.exists():
         raise HTTPException(409, '媒体已关联到笔记，不能删除')
     return {'success': True}
+
+
+# ----------------------------------------------------------------------
+# 一键发布包：按 分类/编号_时间戳 归档散装素材 + 同名 zip
+# ----------------------------------------------------------------------
+
+PUBLISH_DIR = MEDIA_DIR.parent / 'publish'
+
+
+def _safe_path_segment(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]', '_', (name or '').strip())
+    return cleaned[:80] or '未分类'
+
+
+def _publish_bundle_file(relpath: str) -> Optional[pathlib.Path]:
+    """解析发布包内文件相对路径，拒目录穿越。"""
+    root = PUBLISH_DIR.resolve()
+    target = (root / relpath).resolve()
+    if target != root and root not in target.parents:
+        return None
+    return target if target.is_file() else None
+
+
+def _publish_token_ok(request: Request, token: Optional[str]) -> bool:
+    provided = token
+    if not provided:
+        auth = request.headers.get('Authorization', '')
+        provided = auth[7:].strip() if auth.startswith('Bearer ') else None
+    if not AUTH_TOKEN:
+        return True
+    return bool(provided) and secrets.compare_digest(provided, AUTH_TOKEN)
+
+
+@router.post('/posts/{post_id}/publish-bundle', dependencies=[Depends(require_admin)])
+async def create_publish_bundle(
+    post_id: int,
+    files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    """接收按发布顺序命名好的素材，归档到 publish/账号/分类/编号_时间戳/ 并生成同名 zip。"""
+    post = db.query(SocialPost).get(post_id)
+    if not post:
+        raise HTTPException(404, '帖子不存在')
+    persona = db.query(SocialPersona).get(post.persona_id)
+    account_seg = _safe_path_segment(persona.name if persona else '未命名账号')
+    category = _safe_path_segment(post.pillar or '未分类')
+    seq = f'{post.pillar_seq:02d}' if post.pillar_seq else f'id{post.id}'
+    folder = PUBLISH_DIR / account_seg / category / f'{seq}_{datetime.now().strftime("%Y%m%d-%H%M")}'
+    folder.mkdir(parents=True, exist_ok=True)
+    saved: List[str] = []
+    try:
+        for upload in files:
+            name = _safe_path_segment(pathlib.Path(upload.filename or '').name)
+            if not name or name.startswith('.'):
+                continue
+            data = await upload.read()
+            if len(data) > VIDEO_MAX_BYTES:
+                raise HTTPException(413, f'文件“{name}”超过 300 MB 上限')
+            (folder / name).write_bytes(data)
+            saved.append(name)
+    finally:
+        for upload in files:
+            await upload.close()
+    if not saved:
+        raise HTTPException(400, '发布包内容为空')
+    zip_name = f'{account_seg}-{category}-{folder.name}.zip'
+    with zipfile.ZipFile(folder / zip_name, 'w', zipfile.ZIP_STORED) as bundle:
+        for name in saved:
+            bundle.write(folder / name, arcname=f'{account_seg}/{category}/{folder.name}/{name}')
+    rel_dir = folder.relative_to(PUBLISH_DIR).as_posix()
+    logger.info('publish bundle created: %s (%d files + zip)', folder, len(saved))
+    return {'success': True, 'data': {'category': category, 'dir': rel_dir, 'files': saved + [zip_name]}}
+
+
+@router.get('/publish-bundles/file')
+async def get_publish_bundle_file(request: Request, path: str, token: Optional[str] = None):
+    """下载发布包内文件；支持 Authorization 头或 ?token= 查询参数（便于手机直接访问）。"""
+    if not _publish_token_ok(request, token):
+        raise HTTPException(401, '未授权：令牌缺失或不正确')
+    target = _publish_bundle_file(path)
+    if target is None:
+        raise HTTPException(404, '文件不存在')
+    mime = mimetypes.guess_type(target.name)[0] or 'application/octet-stream'
+    download = 'attachment' if target.suffix.lower() != '.txt' else 'inline'
+    return FileResponse(target, media_type=mime, filename=target.name, content_disposition_type=download)
 
 
 # ----------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { toPng } from 'html-to-image'
-import { Button, Input, Segmented, Switch, message } from 'antd'
-import { CopyOutlined, DesktopOutlined, DownloadOutlined, DownOutlined, LeftOutlined, MobileOutlined, RightOutlined, SettingOutlined, UpOutlined } from '@ant-design/icons'
+import { toBlob, toPng } from 'html-to-image'
+import { Button, Input, Modal, Segmented, Space, Switch, message } from 'antd'
+import { DesktopOutlined, DownloadOutlined, DownOutlined, LeftOutlined, MobileOutlined, RightOutlined, SettingOutlined, UpOutlined } from '@ant-design/icons'
 
 // ==================== 类型（与 SocialHub 共用结构） ====================
 
@@ -18,6 +18,7 @@ export interface PersonaLite {
 export interface CardConfig {
   generate_cards: boolean
   theme: string
+  cover_title: string
   cover_sub: string
   brand: string
   with_disclaimer: boolean
@@ -29,6 +30,7 @@ export interface CardConfig {
 export const DEFAULT_CARD_CONFIG: CardConfig = {
   generate_cards: true,
   theme: 'paper',
+  cover_title: '',
   cover_sub: '',
   brand: 'Founder of OptionsOnSpot',
   with_disclaimer: true,
@@ -42,6 +44,8 @@ export const normalizeCardConfig = (raw: unknown): CardConfig => {
   return {
     generate_cards: config.generate_cards !== false,
     theme: typeof config.theme === 'string' ? config.theme : DEFAULT_CARD_CONFIG.theme,
+    // 封面主标：留空则回退到笔记标题（title）
+    cover_title: typeof config.cover_title === 'string' ? config.cover_title : '',
     cover_sub: typeof config.cover_sub === 'string' ? config.cover_sub : '',
     brand: typeof config.brand === 'string' ? config.brand : DEFAULT_CARD_CONFIG.brand,
     with_disclaimer: config.with_disclaimer !== false,
@@ -395,6 +399,51 @@ const CardView: React.FC<{
   )
 }
 
+// ==================== 本地目录句柄持久化（File System Access API） ====================
+// 用户首次打包时选择根目录，句柄存 IndexedDB，之后写入静默复用。
+
+type PublishDirHandle = FileSystemDirectoryHandle & {
+  queryPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>
+  requestPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>
+}
+
+const idbOpen = (): Promise<IDBDatabase> => new Promise((resolve, reject) => {
+  const req = indexedDB.open('socialhub-fs', 1)
+  req.onupgradeneeded = () => req.result.createObjectStore('handles')
+  req.onsuccess = () => resolve(req.result)
+  req.onerror = () => reject(req.error)
+})
+
+const idbGet = async <T,>(key: string): Promise<T | null> => {
+  const db = await idbOpen()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('handles', 'readonly')
+    const req = tx.objectStore('handles').get(key)
+    req.onsuccess = () => resolve((req.result as T) ?? null)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+const idbSet = async (key: string, value: unknown): Promise<void> => {
+  const db = await idbOpen()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('handles', 'readwrite')
+    tx.objectStore('handles').put(value, key)
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}
+
+const idbDelete = async (key: string): Promise<void> => {
+  const db = await idbOpen()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('handles', 'readwrite')
+    tx.objectStore('handles').delete(key)
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}
+
 // ==================== 主组件：发布效果预览 ====================
 // 手机 = 图文上下，电脑 = 图文左右；只模拟布局与交互，不仿平台 UI 外壳。
 // 轮播 = 按正文生成的图卡 + 已上传图片，顺序由 config.order 决定并随草稿保存。
@@ -407,7 +456,7 @@ export interface PreviewImage {
 
 interface CardStudioProps {
   personas: PersonaLite[]
-  value: { persona_id: number; title: string; body: string; tags: string[]; pillar?: string | null; pillar_seq?: number | null }
+  value: { persona_id: number; post_id?: number | null; title: string; body: string; tags: string[]; pillar?: string | null; pillar_seq?: number | null }
   images?: PreviewImage[]
   config: CardConfig
   onConfigChange: (patch: Partial<CardConfig>) => void
@@ -427,8 +476,13 @@ type LayoutGroup =
   | { key: typeof CARD_GROUP_KEY; kind: 'cards' }
   | { key: string; kind: 'image'; slide: Slide }
 
-const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], config, onConfigChange }) => {
-  const [exporting, setExporting] = useState(false)
+export interface CardStudioHandle {
+  createPublishBundle: () => Promise<void>
+}
+
+const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ personas, value, images = [], config, onConfigChange }, ref) => {
+  const [packing, setPacking] = useState(false)
+  const [bundleLinks, setBundleLinks] = useState<{ dir: string; localBase: string; savedLocal: boolean; links: { name: string; url: string }[] } | null>(null)
   const [zoomCard, setZoomCard] = useState<number | null>(null)
   const [zoomImage, setZoomImage] = useState<string | null>(null)
   const [device, setDevice] = useState<Device>('desktop')
@@ -441,18 +495,19 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const touchX = useRef<number | null>(null)
 
-  const { persona_id: personaId, title, body, tags, pillar, pillar_seq: pillarSeq } = value
-  const { generate_cards: generateCards, theme: themeId, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
+  const { persona_id: personaId, post_id: postId, title, body, tags, pillar, pillar_seq: pillarSeq } = value
+  const { generate_cards: generateCards, theme: themeId, cover_title: coverTitle, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
 
   const cards = useMemo<CardSpec[]>(() => {
-    const list: CardSpec[] = [{ kind: 'cover', text: title || '标题待填写' }]
+    // 封面主标优先用 cover_title（钩子），留空回退到笔记标题；两者在信息流里是独立展示位
+    const list: CardSpec[] = [{ kind: 'cover', text: coverTitle.trim() || title || '标题待填写' }]
     splitBody(body).forEach((text, i) => list.push({ kind: 'content', index: i, text }))
     if (withTagsCard && tags.length > 0) list.push({ kind: 'tags' })
     if (withDisclaimer) list.push({ kind: 'disclaimer' })
     return list
-  }, [title, body, tags, withTagsCard, withDisclaimer])
+  }, [coverTitle, title, body, tags, withTagsCard, withDisclaimer])
 
   const cardSlides = useMemo<Slide[]>(
     () => generateCards
@@ -533,39 +588,111 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
     a.click()
   }
 
-  // 按排版顺序导出图卡，文件名序号 = 最终轮播位置，便于按序上传
-  const exportAll = async () => {
-    if (slides.length > 18) {
-      message.warning('排版超过 18 张（小红书上限），请精简图卡或图片')
-      return
-    }
-    const cardPositions = slides
-      .map((slide, pos) => ({ slide, pos }))
-      .filter(({ slide }) => slide.kind === 'card')
-    if (!cardPositions.length) {
-      message.info('当前没有生成图卡，可在上方开启「按正文生成图卡」')
-      return
-    }
-    setExporting(true)
-    try {
-      for (const { slide, pos } of cardPositions) {
-        await exportOne(slide.cardIdx, `${fileNameBase}-${String(pos + 1).padStart(2, '0')}.png`)
-        await new Promise((r) => setTimeout(r, 350))
-      }
-      message.success(`已按排版顺序导出 ${cardPositions.length} 张图卡`)
-    } catch (e) {
-      message.error(`导出失败：${(e as Error).message}`)
-    } finally {
-      setExporting(false)
-    }
-  }
+  // ==================== 一键发布包：归档到服务器 publish/分类/编号_时间戳/ ====================
+  // 按钮在编辑器右上角（与保存草稿同区），由父组件经 ref 调用
 
-  const copyBodyText = () => {
-    const text = `${title}\n\n${body}${tags.length ? `\n\n${tags.map((t) => `#${t}`).join(' ')}` : ''}`
-    navigator.clipboard
-      .writeText(text)
-      .then(() => message.success('已复制标题+正文+标签'))
-      .catch(() => message.error('复制失败'))
+  React.useImperativeHandle(ref, () => ({ createPublishBundle }))
+
+  const createPublishBundle = async () => {
+    if (!postId) {
+      message.warning('请先保存草稿，再生成发布包')
+      return
+    }
+    if (!slides.length) {
+      message.warning('没有可打包的素材')
+      return
+    }
+    if (slides.length > 18) {
+      message.warning('已超过小红书 18 张上限，请精简后再打包')
+      return
+    }
+    setPacking(true)
+    try {
+      const files: File[] = []
+      for (const [pos, slide] of slides.entries()) {
+        const num = String(pos + 1).padStart(2, '0')
+        if (slide.kind === 'card') {
+          const node = cardRefs.current[slide.cardIdx]
+          if (!node) throw new Error('图卡渲染节点缺失')
+          // toBlob 直接产出 Blob，避免 fetch(data:) 受 CSP connect-src 限制
+          const cardBlob = await toBlob(node, { pixelRatio: 2, backgroundColor: theme.bg })
+          if (!cardBlob) throw new Error(`图卡渲染失败（第 ${pos + 1} 张）`)
+          files.push(new File([cardBlob], `${num}.png`, { type: 'image/png' }))
+        } else {
+          if (!slide.url) throw new Error(`图片素材链接缺失（第 ${pos + 1} 张）`)
+          const response = await fetch(slide.url)
+          if (!response.ok) throw new Error(`图片素材读取失败（第 ${pos + 1} 张）`)
+          const blob = await response.blob()
+          const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg'
+          files.push(new File([blob], `${num}.${ext}`, { type: blob.type || 'image/jpeg' }))
+        }
+      }
+      const caption = [title || '', body || '', tags.map((t) => `#${t}`).join(' ')].filter((s) => s.trim()).join('\n\n')
+      files.push(new File([caption], '文案.txt', { type: 'text/plain' }))
+      const form = new FormData()
+      files.forEach((f) => form.append('files', f, f.name))
+      const token = localStorage.getItem('socialhub.authToken') || ''
+      const response = await fetch(`/api/social/posts/${postId}/publish-bundle`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || `发布包生成失败 ${response.status}`)
+      const { dir, files: names } = data.data as { dir: string; files: string[] }
+      const link = (name: string) =>
+        `/api/social/publish-bundles/file?path=${encodeURIComponent(`${dir}/${name}`)}&token=${encodeURIComponent(token)}`
+      // 本地落盘：优先写入用户指定目录（Chrome/Edge，按 账号/分类/编号_时间戳 子目录），否则回退 zip 下载
+      const categorySeg = (pillar || '未分类').trim() || '未分类'
+      const localBase = `${personaName}/${categorySeg}/${dir.split('/').pop()}`
+      let savedLocal = false
+      const picker = (window as unknown as { showDirectoryPicker?: (opts?: { mode?: string; id?: string }) => Promise<PublishDirHandle> }).showDirectoryPicker
+      if (picker) {
+        try {
+          let root = await idbGet<PublishDirHandle>('publishRoot')
+          if (root && (await root.queryPermission?.({ mode: 'readwrite' })) !== 'granted') {
+            if ((await root.requestPermission?.({ mode: 'readwrite' })) !== 'granted') root = null
+          }
+          if (!root) {
+            root = await picker({ mode: 'readwrite', id: 'socialhub-publish' })
+            await idbSet('publishRoot', root)
+          }
+          let dirHandle = root
+          for (const seg of localBase.split('/')) {
+            dirHandle = await dirHandle.getDirectoryHandle(seg, { create: true })
+          }
+          for (const f of files) {
+            const fileHandle = await dirHandle.getFileHandle(f.name, { create: true })
+            const writable = await fileHandle.createWritable()
+            await writable.write(f)
+            await writable.close()
+          }
+          savedLocal = true
+          message.success(`素材已按序写入本地目录：${localBase}`)
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') message.info('已取消选择目录，改为下载 zip')
+        }
+      }
+      if (!savedLocal) {
+        // 回退：下载 zip（内部同样按 账号/分类/编号_时间戳 组织）
+        const zipName = names[names.length - 1]
+        const zipResponse = await fetch(link(zipName))
+        if (zipResponse.ok) {
+          const zipBlob = await zipResponse.blob()
+          const a = document.createElement('a')
+          a.download = zipName
+          a.href = URL.createObjectURL(zipBlob)
+          a.click()
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+        }
+        message.success('发布包已归档到服务器并下载 zip')
+      }
+      setBundleLinks({ dir, localBase, savedLocal, links: names.map((name) => ({ name, url: link(name) })) })
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setPacking(false)
+    }
   }
 
   const go = (delta: number) => setSlideIdx((i) => Math.max(0, Math.min(slides.length - 1, i + delta)))
@@ -712,12 +839,6 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
               </div>
             </div>
 
-            <div className="card-studio__settings">
-              <div className="card-studio__actions">
-                <Button size="small" type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={exportAll}>导出图卡 PNG</Button>
-                <Button size="small" icon={<CopyOutlined />} onClick={copyBodyText}>复制文案</Button>
-              </div>
-            </div>
             <div className="card-studio__meta">
               {slides.length > 18 && <span className="is-warning">已超过小红书 18 张上限，请精简后再发布。</span>}
               {slides.length <= 18 && `小红书上限 18 张 · 图卡 3:4（导出 1240×1654）· 主题与文字在左侧表单`}
@@ -769,8 +890,53 @@ const CardStudio: React.FC<CardStudioProps> = ({ personas, value, images = [], c
           </div>
         </div>
       )}
+
+      {/* 发布包文件链接弹窗（链接自带令牌，手机可直接打开） */}
+      <Modal
+        title="发布包已生成"
+        open={bundleLinks !== null}
+        onCancel={() => setBundleLinks(null)}
+        footer={
+          <Space>
+            {bundleLinks?.savedLocal && (
+              <Button
+                onClick={async () => {
+                  await idbDelete('publishRoot')
+                  setBundleLinks(null)
+                  message.info('已清除本地目录，下次打包将重新选择')
+                }}
+              >
+                更改本地目录
+              </Button>
+            )}
+            <Button type="primary" onClick={() => setBundleLinks(null)}>完成</Button>
+          </Space>
+        }
+        width={520}
+      >
+        {bundleLinks && (
+          <>
+            <p style={{ marginTop: 0 }}>
+              {bundleLinks.savedLocal
+                ? <>本地已写入：<code>{bundleLinks.localBase}</code>（你选择的发布根目录下）</>
+                : <>已下载 zip，解压后目录：<code>{bundleLinks.localBase}</code></>}
+              <br />
+              <small>服务器归档：publish/{bundleLinks.dir}（散装素材 + zip 并存，手机可从下方链接取用）</small>
+            </p>
+            <ul style={{ paddingLeft: 20, margin: 0 }}>
+              {bundleLinks.links.map((item) => (
+                <li key={item.name} style={{ marginBottom: 4 }}>
+                  <a href={item.url} target="_blank" rel="noreferrer">{item.name}</a>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Modal>
     </div>
   )
-}
+})
+
+CardStudio.displayName = 'CardStudio'
 
 export default CardStudio
