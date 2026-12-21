@@ -123,6 +123,8 @@ def _serialize_media_assets(note_type: str, assets: List['MediaAssetIn']) -> str
 
 
 _CARD_THEMES = {'paper', 'midnight', 'ledger', 'ink'}
+_CARD_TEMPLATES = {'basic', 'sticky', 'memo'}
+_CARD_FONTS = {'system', 'yozai', 'xiaolai', 'wenkai', 'longcang'}
 
 
 def _serialize_card_config(config: Optional[dict]) -> Optional[str]:
@@ -136,6 +138,8 @@ def _serialize_card_config(config: Optional[dict]) -> Optional[str]:
     normalized = {
         'generate_cards': bool(config.get('generate_cards', True)),
         'theme': config.get('theme') if config.get('theme') in _CARD_THEMES else 'midnight',
+        'template': config.get('template') if config.get('template') in _CARD_TEMPLATES else 'basic',
+        'font': config.get('font') if config.get('font') in _CARD_FONTS else 'system',
         'cover_title': str(config.get('cover_title') or '')[:40],
         'cover_sub': str(config.get('cover_sub') or '')[:40],
         'brand': str(config.get('brand') or '')[:120],

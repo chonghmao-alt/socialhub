@@ -26,7 +26,7 @@ import {
 import type { InputRef } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio, { DEFAULT_CARD_CONFIG, normalizeCardConfig, THEMES, type CardConfig, type CardStudioHandle } from './social/CardStudio'
+import CardStudio, { DEFAULT_CARD_CONFIG, FONTS, TEMPLATES, normalizeCardConfig, THEMES, type CardConfig, type CardStudioHandle } from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -2238,6 +2238,8 @@ const SocialHub: React.FC = () => {
                   <div className="editor-field"><label>封面主标题 <span>印在封面图卡上的钩子，留空则用笔记标题</span></label><Input placeholder="留空则用笔记标题" maxLength={40} value={editorCardConfig.cover_title} onChange={(e) => updateCardConfig({ cover_title: e.target.value })} /></div>
                   <div className="editor-field"><label>封面副标题 <span>印在封面图卡上，可留空</span></label><Input placeholder="一句话钩子" maxLength={40} value={editorCardConfig.cover_sub} onChange={(e) => updateCardConfig({ cover_sub: e.target.value })} /></div>
                   <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
+                  <div className="editor-field"><label>版式 <span>便签/备忘自带纸张底纹，正文容量略小</span></label><div className="card-studio__themes">{TEMPLATES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.template ? 'primary' : 'default'} title={t.hint} onClick={() => updateCardConfig({ template: t.id })}>{t.name}</Button>)}</div></div>
+                  <div className="editor-field"><label>字体 <span>手写体均为开源可商用字体</span></label><div className="card-studio__themes">{FONTS.map((f) => <Button key={f.id} size="small" type={f.id === editorCardConfig.font ? 'primary' : 'default'} onClick={() => updateCardConfig({ font: f.id })}>{f.name}</Button>)}</div></div>
                   <div className="editor-field"><label>署名 <span>图卡页脚</span></label><Input maxLength={120} value={editorCardConfig.brand} onChange={(e) => updateCardConfig({ brand: e.target.value })} /></div>
                   <div className="editor-field"><label>附加图卡</label><div className="card-studio__toggles"><span>免责卡 <Switch size="small" checked={editorCardConfig.with_disclaimer} onChange={(v) => updateCardConfig({ with_disclaimer: v })} /></span><span>标签卡 <Switch size="small" checked={editorCardConfig.with_tags_card} onChange={(v) => updateCardConfig({ with_tags_card: v })} /></span><span>水印 <Switch size="small" checked={editorCardConfig.with_watermark} onChange={(v) => updateCardConfig({ with_watermark: v })} /></span></div></div>
                 </>}

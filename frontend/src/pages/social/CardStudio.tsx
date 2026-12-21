@@ -18,6 +18,8 @@ export interface PersonaLite {
 export interface CardConfig {
   generate_cards: boolean
   theme: string
+  template: string
+  font: string
   cover_title: string
   cover_sub: string
   brand: string
@@ -30,6 +32,8 @@ export interface CardConfig {
 export const DEFAULT_CARD_CONFIG: CardConfig = {
   generate_cards: true,
   theme: 'paper',
+  template: 'basic',
+  font: 'system',
   cover_title: '',
   cover_sub: '',
   brand: 'Founder of OptionsOnSpot',
@@ -44,6 +48,9 @@ export const normalizeCardConfig = (raw: unknown): CardConfig => {
   return {
     generate_cards: config.generate_cards !== false,
     theme: typeof config.theme === 'string' ? config.theme : DEFAULT_CARD_CONFIG.theme,
+    // 版式与字体：非法值一律回退默认，避免旧草稿把渲染带进未知分支
+    template: TEMPLATES.some((t) => t.id === config.template) ? (config.template as string) : DEFAULT_CARD_CONFIG.template,
+    font: FONTS.some((f) => f.id === config.font) ? (config.font as string) : DEFAULT_CARD_CONFIG.font,
     // 封面主标：留空则回退到笔记标题（title）
     cover_title: typeof config.cover_title === 'string' ? config.cover_title : '',
     cover_sub: typeof config.cover_sub === 'string' ? config.cover_sub : '',
@@ -100,31 +107,196 @@ const CARD_H = 827
 const FONT_STACK = "-apple-system, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
 const MONO_STACK = "'SF Mono', Menlo, Consolas, monospace"
 
+// ==================== 字体（自托管 woff2，均为 OFL 授权，授权文件见 public/fonts/） ====================
+// 页面渲染只注入 URL 版 @font-face（保持 document.styleSheets 轻量）；
+// 导出时再把字体转成 data URL 经 fontEmbedCSS 传给 html-to-image，避免每张卡重复抓取与内联。
+
+export interface CardFont {
+  id: string
+  name: string
+  family: string
+  familyName?: string
+  url?: string
+}
+
+const FONT_BASE = `${import.meta.env.BASE_URL}fonts/`
+
+export const FONTS: CardFont[] = [
+  { id: 'system', name: '系统黑体', family: FONT_STACK },
+  { id: 'yozai', name: '悠哉手写', family: `'SH Yozai', ${FONT_STACK}`, familyName: 'SH Yozai', url: `${FONT_BASE}yozai.woff2` },
+  { id: 'xiaolai', name: '小赖手写', family: `'SH Xiaolai', ${FONT_STACK}`, familyName: 'SH Xiaolai', url: `${FONT_BASE}xiaolai.woff2` },
+  { id: 'wenkai', name: '霞鹜文楷', family: `'SH WenKai', ${FONT_STACK}`, familyName: 'SH WenKai', url: `${FONT_BASE}wenkai.woff2` },
+  { id: 'longcang', name: '龙藏行草', family: `'SH LongCang', ${FONT_STACK}`, familyName: 'SH LongCang', url: `${FONT_BASE}longcang.woff2` },
+]
+
+const fontCssCache = new Map<string, Promise<string>>()
+const injectedFonts = new Set<string>()
+
+const injectFontFace = (font: CardFont): void => {
+  if (!font.familyName || !font.url || injectedFonts.has(font.id)) return
+  const style = document.createElement('style')
+  style.dataset.cardFont = font.id
+  // font-weight 100-900：单字重字体声明为全字重区间，避免浏览器合成假粗体把手写体描糊
+  style.textContent = `@font-face{font-family:'${font.familyName}';src:url(${font.url}) format('woff2');font-weight:100 900;font-style:normal;font-display:swap;}`
+  document.head.appendChild(style)
+  injectedFonts.add(font.id)
+}
+
+const blobToDataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+
+// 返回导出用的 @font-face CSS（含 data URL）；系统字体返回空串
+export const loadCardFont = async (font: CardFont): Promise<string> => {
+  if (!font.familyName || !font.url) return ''
+  injectFontFace(font)
+  const cached = fontCssCache.get(font.id)
+  if (cached) return cached
+  const task = (async () => {
+    const response = await fetch(font.url as string)
+    if (!response.ok) throw new Error(`字体加载失败：${font.name}`)
+    const dataUrl = await blobToDataUrl(await response.blob())
+    // 等字体真正就绪再返回，避免导出瞬间回退到系统字体
+    await document.fonts.load(`30px '${font.familyName}'`, '慢生活')
+    return `@font-face{font-family:'${font.familyName}';src:url(${dataUrl}) format('woff2');font-weight:100 900;font-style:normal;}`
+  })()
+  // 失败不缓存，避免一次网络抖动让该字体永久不可用
+  task.catch(() => fontCssCache.delete(font.id))
+  fontCssCache.set(font.id, task)
+  return task
+}
+
+// ==================== 版式模板 ====================
+
+export interface CardTemplate {
+  id: string
+  name: string
+  hint: string
+}
+
+export const TEMPLATES: CardTemplate[] = [
+  { id: 'basic', name: '基础', hint: '极简网格' },
+  { id: 'sticky', name: '便签', hint: '便签纸 + 横线' },
+  { id: 'memo', name: '备忘', hint: '点阵纸 + 胶带' },
+]
+
+interface TemplateLayout {
+  padX: number
+  headerTop: number
+  bodyTop: number
+  bodyBottom: number
+  footerBottom: number
+  lineHeight: number
+  paraGap: number
+  paper: boolean
+}
+
+const LAYOUTS: Record<string, TemplateLayout> = {
+  basic: { padX: 44, headerTop: 44, bodyTop: 140, bodyBottom: 80, footerBottom: 34, lineHeight: 52.5, paraGap: 18, paper: false },
+  // 纸张内缩 26px：正文可用宽 492 → 30px 字号下每行 16 字；正文区 489px → 9 行
+  sticky: { padX: 64, headerTop: 62, bodyTop: 168, bodyBottom: 96, footerBottom: 54, lineHeight: 52, paraGap: 52, paper: true },
+  memo: { padX: 64, headerTop: 62, bodyTop: 168, bodyBottom: 96, footerBottom: 54, lineHeight: 52, paraGap: 52, paper: true },
+}
+
+interface Capacity {
+  maxLines: number
+  charsPerLine: number
+  maxChunk: number
+  gapLines: number
+}
+
+// 分卡容量按版式算：横线/点阵版式的段落间距占整行（保持基线落在格线上），所以 gapLines=1
+const CAPACITIES: Record<string, Capacity> = {
+  basic: { maxLines: 9, charsPerLine: 17, maxChunk: 150, gapLines: 0 },
+  sticky: { maxLines: 9, charsPerLine: 16, maxChunk: 144, gapLines: 1 },
+  memo: { maxLines: 9, charsPerLine: 16, maxChunk: 144, gapLines: 1 },
+}
+
+// ==================== 颜色工具 / 纸张配色 ====================
+
+const hexToRgb = (hex: string): [number, number, number] => {
+  const raw = hex.replace('#', '')
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw
+  return [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)]
+}
+
+const mix = (a: string, b: string, ratio: number): string => {
+  const [r1, g1, b1] = hexToRgb(a)
+  const [r2, g2, b2] = hexToRgb(b)
+  const blend = (x: number, y: number) => Math.round(x + (y - x) * ratio)
+  return `rgb(${blend(r1, r2)}, ${blend(g1, g2)}, ${blend(b1, b2)})`
+}
+
+const isDarkHex = (hex: string): boolean => {
+  const [r, g, b] = hexToRgb(hex)
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5
+}
+
+interface Paper {
+  backdrop: string
+  sheet: string
+  ink: string
+  sub: string
+  line: string
+  accent: string
+  shadow: string
+}
+
+// 纸张版式的配色由主题推导：深色主题走「同色系抬亮纸张」，浅色主题走「主题色背景 + 米色便签纸」
+const paperOf = (theme: Theme): Paper =>
+  isDarkHex(theme.bg)
+    ? {
+        backdrop: theme.bg,
+        sheet: mix(theme.bg, '#ffffff', 0.07),
+        ink: theme.text,
+        sub: theme.sub,
+        line: 'rgba(255,255,255,0.13)',
+        accent: theme.accent,
+        shadow: 'rgba(0,0,0,0.45)',
+      }
+    : {
+        backdrop: mix(theme.bg, theme.accent, 0.2),
+        sheet: '#fffdf4',
+        ink: '#2c2a26',
+        sub: '#7a7468',
+        line: 'rgba(120,104,72,0.26)',
+        accent: mix(theme.accent, '#000000', 0.15),
+        shadow: 'rgba(70,58,24,0.18)',
+      }
+
+
 // ==================== 正文自动分卡 ====================
 
-// 容量按「行」预算：620x827 卡片、padding 44、30px/1.75 行高下，正文安全容量约 9 行
+// 容量按「行」预算，正文区高度与可用宽度由版式决定（见 LAYOUTS / CAPACITIES）。
 // （Footer 是 absolute 定位不占流，超出不会挤开页脚，而是压在页脚上或被 overflow:hidden 裁掉）
-const MAX_LINES = 9
-const CHARS_PER_LINE = 17
-// 字符上限作为第二道保险，防止长英文/数字串绕过行数估算
-const MAX_CHUNK = 150
 
-// 空行是段落边界标记（合并时用 \n\n），渲染成 CSS 间距而非真实空行，不占行数容量
-const estLines = (s: string): number =>
-  s.split('\n').reduce((n, line) => n + (line.trim() ? Math.max(1, Math.ceil([...line].length / CHARS_PER_LINE)) : 0), 0)
+// 段落间的空行：基础版式渲染成 CSS 间距（不占行数），横线/点阵版式占整行（保持基线落在格线上）
+const estLines = (s: string, cap: Capacity): number => {
+  const paras = s.split('\n\n')
+  const lines = paras.reduce(
+    (n, para) =>
+      n + para.split('\n').reduce((m, line) => m + (line.trim() ? Math.max(1, Math.ceil([...line].length / cap.charsPerLine)) : 0), 0),
+    0,
+  )
+  return lines + cap.gapLines * Math.max(0, paras.length - 1)
+}
 
-const fitsCard = (s: string): boolean => estLines(s) <= MAX_LINES && s.length <= MAX_CHUNK
+const fitsCard = (s: string, cap: Capacity): boolean => estLines(s, cap) <= cap.maxLines && s.length <= cap.maxChunk
 
-const hardSplit = (s: string): string[] => {
-  const limit = CHARS_PER_LINE * MAX_LINES
+const hardSplit = (s: string, cap: Capacity): string[] => {
+  const limit = cap.charsPerLine * cap.maxLines
   const chars = [...s]
   const out: string[] = []
   for (let i = 0; i < chars.length; i += limit) out.push(chars.slice(i, i + limit).join(''))
   return out
 }
 
-const splitLongParagraph = (p: string): string[] => {
-  if (fitsCard(p)) return [p]
+const splitLongParagraph = (p: string, cap: Capacity): string[] => {
+  if (fitsCard(p, cap)) return [p]
   const sentences = p.replace(/([。！？!?；;])/g, '$1\u0001').split('\u0001').filter(Boolean)
   const chunks: string[] = []
   let cur = ''
@@ -133,20 +305,20 @@ const splitLongParagraph = (p: string): string[] => {
     cur = ''
   }
   for (const s of sentences) {
-    if (!fitsCard(s)) {
+    if (!fitsCard(s, cap)) {
       // 单句就超容量（缺标点的长句）：硬切，避免溢出被裁
       flush()
-      chunks.push(...hardSplit(s))
+      chunks.push(...hardSplit(s, cap))
       continue
     }
-    if (cur && !fitsCard(cur + s)) flush()
+    if (cur && !fitsCard(cur + s, cap)) flush()
     cur += s
   }
   flush()
   return chunks
 }
 
-const splitBody = (body: string): string[] => {
+const splitBody = (body: string, cap: Capacity): string[] => {
   const chunks: string[] = []
   // `---` 是硬分页标记：正文里单独写一行即可强制断开，用于保护语义边界
   for (const block of body.split(/\n\s*---\s*\n/)) {
@@ -156,11 +328,11 @@ const splitBody = (body: string): string[] => {
     }
     let cur = ''
     for (const p of paras) {
-      for (const piece of splitLongParagraph(p)) {
+      for (const piece of splitLongParagraph(p, cap)) {
         // 容量贪心：能放进当前卡就放，放不下才开新卡。
         // 正文统一 30px 字号，卡片留白只能靠合并填满，所以不设语义保护。
         const next = cur ? `${cur}\n\n${piece}` : piece
-        if (cur && !fitsCard(next)) {
+        if (cur && !fitsCard(next, cap)) {
           chunks.push(cur)
           cur = piece
         } else {
@@ -194,11 +366,10 @@ const cardLabelOf = (spec: CardSpec): string => {
 }
 
 // 封面标题自适应字号：优先一行放下；多行时保证每行 ≥2 字，避免「了」这类单字孤行
-const coverTitleFontSize = (text: string): number => {
+const coverTitleFontSize = (text: string, innerWidth: number): number => {
   const chars = [...(text || '')]
-  const inner = CARD_W - 88
   for (let size = 58; size >= 30; size -= 2) {
-    const perLine = Math.floor(inner / size)
+    const perLine = Math.floor(innerWidth / size)
     if (perLine <= 0) continue
     if (chars.length <= perLine) return size
     const lines = Math.ceil(chars.length / perLine)
@@ -216,16 +387,50 @@ const decorStyle = (theme: Theme): React.CSSProperties => ({
   pointerEvents: 'none',
 })
 
-const Header: React.FC<{ theme: Theme; personaName: string }> = ({ theme, personaName }) => {
+// 纸张版式背景层：便签 = 圆角纸 + 顶部色条；备忘 = 圆角纸 + 点阵 + 侧边线 + 胶带
+const PaperLayers: React.FC<{ templateId: string; paper: Paper }> = ({ templateId, paper }) => (
+  <>
+    <div style={{ position: 'absolute', inset: 26, borderRadius: 22, background: paper.sheet, boxShadow: `0 14px 34px ${paper.shadow}` }} />
+    {templateId === 'sticky' && (
+      <div style={{ position: 'absolute', left: 26, right: 26, top: 26, height: 16, borderRadius: '22px 22px 0 0', background: paper.accent, opacity: 0.9 }} />
+    )}
+    {templateId === 'memo' && (
+      <>
+        <div
+          style={{
+            position: 'absolute',
+            inset: 26,
+            borderRadius: 22,
+            backgroundImage: `radial-gradient(${paper.line} 1.6px, transparent 1.7px)`,
+            backgroundSize: '26px 26px',
+            backgroundPosition: '20px 24px',
+          }}
+        />
+        <div style={{ position: 'absolute', left: 50, top: 26, bottom: 26, width: 2, background: paper.accent, opacity: 0.4 }} />
+        <div style={{ position: 'absolute', left: '50%', top: 12, width: 150, height: 34, transform: 'translateX(-50%) rotate(-2deg)', background: paper.accent, opacity: 0.3, borderRadius: 3 }} />
+      </>
+    )}
+  </>
+)
+
+// 便签横线：画在正文容器内部，行距 = 正文 lineHeight、段落间距也取整行，保证基线始终落在格线上
+const ruledStyle = (paper: Paper, lineHeight: number): React.CSSProperties => ({
+  position: 'absolute',
+  inset: 0,
+  backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${lineHeight - 1}px, ${paper.line} ${lineHeight - 1}px, ${paper.line} ${lineHeight}px)`,
+  pointerEvents: 'none',
+})
+
+const Header: React.FC<{ accent: string; personaName: string; top: number; padX: number }> = ({ accent, personaName, top, padX }) => {
   // 右上角留空：让位给小红书自带的图片计数（文章分类在右下角页脚）
   return (
-    <div style={{ marginBottom: 8 }}>
-      <span style={{ color: theme.accent, fontSize: 22, fontWeight: 700, letterSpacing: 1, whiteSpace: 'nowrap' }}>{personaName}</span>
+    <div style={{ position: 'absolute', left: padX, right: padX, top }}>
+      <span style={{ color: accent, fontSize: 22, fontWeight: 700, letterSpacing: 1, whiteSpace: 'nowrap' }}>{personaName}</span>
     </div>
   )
 }
 
-const Footer: React.FC<{ theme: Theme; brand: string; category?: string | null; categorySeq?: number | null }> = ({ theme, brand, category, categorySeq }) => {
+const Footer: React.FC<{ sub: string; brand: string; category?: string | null; categorySeq?: number | null; bottom: number; padX: number }> = ({ sub, brand, category, categorySeq, bottom, padX }) => {
   // 右下角显示文章分类（带自动编号），避开小红书右上角自带的图片计数
   const name = category?.trim() || ''
   const tag = name
@@ -234,15 +439,15 @@ const Footer: React.FC<{ theme: Theme; brand: string; category?: string | null; 
       : name
     : ''
   return (
-    <div style={{ position: 'absolute', left: 44, right: 44, bottom: 34, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-      <span style={{ color: theme.sub, fontSize: 17 }}>{brand}</span>
-      <span style={{ color: theme.sub, fontSize: 17, fontFamily: MONO_STACK, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tag}</span>
+    <div style={{ position: 'absolute', left: padX, right: padX, bottom, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <span style={{ color: sub, fontSize: 17 }}>{brand}</span>
+      <span style={{ color: sub, fontSize: 17, fontFamily: MONO_STACK, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tag}</span>
     </div>
   )
 }
 
 // 平铺斜纹防盗水印：人设名半透明重复铺满整卡，随导出 PNG 一起画入
-const WatermarkLayer: React.FC<{ theme: Theme; text: string }> = ({ theme, text }) => {
+const WatermarkLayer: React.FC<{ ink: string; text: string; fontFamily: string }> = ({ ink, text, fontFamily }) => {
   if (!text || !text.trim()) return null
   return (
     <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' }}>
@@ -263,12 +468,12 @@ const WatermarkLayer: React.FC<{ theme: Theme; text: string }> = ({ theme, text 
           <span
             key={i}
             style={{
-              color: theme.text,
+              color: ink,
               opacity: 0.06,
               fontSize: 24,
               fontWeight: 600,
               whiteSpace: 'nowrap',
-              fontFamily: FONT_STACK,
+              fontFamily,
               transform: `translateX(${i % 2 ? 64 : 0}px)`,
             }}
           >
@@ -283,6 +488,10 @@ const WatermarkLayer: React.FC<{ theme: Theme; text: string }> = ({ theme, text 
 const CardView: React.FC<{
   spec: CardSpec
   theme: Theme
+  templateId: string
+  layout: TemplateLayout
+  paper: Paper | null
+  fontFamily: string
   personaName: string
   brand: string
   coverSub: string
@@ -291,38 +500,46 @@ const CardView: React.FC<{
   withWatermark?: boolean
   category?: string | null
   categorySeq?: number | null
-}> = ({ spec, theme, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq }) => {
+}> = ({ spec, theme, templateId, layout, paper, fontFamily, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq }) => {
+  const ink = paper ? paper.ink : theme.text
+  const sub = paper ? paper.sub : theme.sub
+  const accent = paper ? paper.accent : theme.accent
+  const inner = CARD_W - layout.padX * 2
+
   const base: React.CSSProperties = {
     width: CARD_W,
     height: CARD_H,
-    background: theme.bg,
-    color: theme.text,
-    fontFamily: FONT_STACK,
-    padding: 44,
+    background: paper ? paper.backdrop : theme.bg,
+    color: ink,
+    fontFamily,
+    padding: 0,
     boxSizing: 'border-box',
     position: 'relative',
     overflow: 'hidden',
     flexShrink: 0,
   }
 
+  // 背景：基础版式用主题网格，纸张版式用纸 + 装饰层
+  const backdrop = paper ? <PaperLayers templateId={templateId} paper={paper} /> : <div style={decorStyle(theme)} />
+
   if (spec.kind === 'cover') {
     return (
       <div style={base}>
-        <div style={decorStyle(theme)} />
-        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
-        <Header theme={theme} personaName={personaName} />
-        <div style={{ position: 'absolute', top: '38%', left: 44, right: 44, transform: 'translateY(-50%)' }}>
-          <div style={{ width: 56, height: 6, background: theme.accent, marginBottom: 28 }} />
-          <div style={{ fontSize: coverTitleFontSize(spec.text || ''), fontWeight: 800, lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+        {backdrop}
+        {withWatermark && <WatermarkLayer ink={ink} text={personaName} fontFamily={fontFamily} />}
+        <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+        <div style={{ position: 'absolute', top: '38%', left: layout.padX, right: layout.padX, transform: 'translateY(-50%)' }}>
+          <div style={{ width: 56, height: 6, background: accent, marginBottom: 28 }} />
+          <div style={{ fontSize: coverTitleFontSize(spec.text || '', inner), fontWeight: 800, lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {spec.text}
           </div>
           {coverSub && (
-            <div style={{ marginTop: 26, fontSize: 28, lineHeight: 1.6, color: theme.sub, whiteSpace: 'pre-wrap' }}>
+            <div style={{ marginTop: 26, fontSize: 28, lineHeight: 1.6, color: sub, whiteSpace: 'pre-wrap' }}>
               {coverSub}
             </div>
           )}
         </div>
-        <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
+        <Footer sub={sub} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
       </div>
     )
   }
@@ -331,25 +548,26 @@ const CardView: React.FC<{
     // 全部顶部对齐：序号与首行位置固定，翻页节奏稳定
     return (
       <div style={base}>
-        <div style={decorStyle(theme)} />
-        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
-        <Header theme={theme} personaName={personaName} />
-        <div style={{ position: 'absolute', left: 44, right: 44, top: 140, bottom: 80, display: 'flex', flexDirection: 'column', justifyContent: 'flex-start' }}>
+        {backdrop}
+        {withWatermark && <WatermarkLayer ink={ink} text={personaName} fontFamily={fontFamily} />}
+        <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+        <div style={{ position: 'absolute', left: layout.padX, right: layout.padX, top: layout.bodyTop, bottom: layout.bodyBottom, display: 'flex', flexDirection: 'column', justifyContent: 'flex-start' }}>
           <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
-            <span style={{ color: theme.accent, fontSize: 44, fontWeight: 800, fontFamily: MONO_STACK, lineHeight: 1 }}>
+            <span style={{ color: accent, fontSize: 44, fontWeight: 800, fontFamily: MONO_STACK, lineHeight: 1 }}>
               {String((spec.index ?? 0) + 1).padStart(2, '0')}
             </span>
-            <span style={{ width: 3, alignSelf: 'stretch', background: theme.accent, opacity: 0.55, flexShrink: 0 }} />
+            <span style={{ width: 3, alignSelf: 'stretch', background: accent, opacity: 0.55, flexShrink: 0 }} />
           </div>
-          <div style={{ marginTop: 30, fontSize: 30, lineHeight: 1.75 }}>
+          <div style={{ marginTop: 30, fontSize: 30, lineHeight: `${layout.lineHeight}px`, position: 'relative' }}>
+            {templateId === 'sticky' && paper && <div style={ruledStyle(paper, layout.lineHeight)} />}
             {(spec.text || '').split('\n\n').map((para, i) => (
-              <div key={i} style={{ marginTop: i === 0 ? 0 : 18, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              <div key={i} style={{ marginTop: i === 0 ? 0 : layout.paraGap, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                 {para}
               </div>
             ))}
           </div>
         </div>
-        <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
+        <Footer sub={sub} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
       </div>
     )
   }
@@ -357,18 +575,18 @@ const CardView: React.FC<{
   if (spec.kind === 'tags') {
     return (
       <div style={base}>
-        <div style={decorStyle(theme)} />
-        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
-        <Header theme={theme} personaName={personaName} />
-        <div style={{ marginTop: 60, display: 'flex', flexWrap: 'wrap', gap: 16, alignContent: 'flex-start' }}>
+        {backdrop}
+        {withWatermark && <WatermarkLayer ink={ink} text={personaName} fontFamily={fontFamily} />}
+        <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+        <div style={{ position: 'absolute', left: layout.padX, right: layout.padX, top: layout.bodyTop, display: 'flex', flexWrap: 'wrap', gap: 16, alignContent: 'flex-start' }}>
           {tags.map((t) => (
             <span
               key={t}
               style={{
                 padding: '12px 22px',
                 borderRadius: 999,
-                border: `1px solid ${theme.accent}`,
-                color: theme.accent,
+                border: `1px solid ${accent}`,
+                color: accent,
                 fontSize: 26,
                 background: theme.chip,
               }}
@@ -377,7 +595,7 @@ const CardView: React.FC<{
             </span>
           ))}
         </div>
-        <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
+        <Footer sub={sub} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
       </div>
     )
   }
@@ -385,16 +603,16 @@ const CardView: React.FC<{
   // disclaimer
   return (
     <div style={base}>
-      <div style={decorStyle(theme)} />
-        {withWatermark && <WatermarkLayer theme={theme} text={personaName} />} 
-      <Header theme={theme} personaName={personaName} />
-      <div style={{ position: 'absolute', top: '42%', left: 44, right: 44, transform: 'translateY(-50%)' }}>
-        <div style={{ fontSize: 30, fontWeight: 700, color: theme.accent, marginBottom: 24 }}>风险提示</div>
-        <div style={{ fontSize: 26, lineHeight: 1.8, color: theme.text, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+      {backdrop}
+      {withWatermark && <WatermarkLayer ink={ink} text={personaName} fontFamily={fontFamily} />}
+      <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+      <div style={{ position: 'absolute', top: '42%', left: layout.padX, right: layout.padX, transform: 'translateY(-50%)' }}>
+        <div style={{ fontSize: 30, fontWeight: 700, color: accent, marginBottom: 24 }}>风险提示</div>
+        <div style={{ fontSize: 26, lineHeight: 1.8, color: ink, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
           {disclaimer}
         </div>
       </div>
-      <Footer theme={theme} brand={brand} category={category} categorySeq={categorySeq} />
+      <Footer sub={sub} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
     </div>
   )
 }
@@ -496,18 +714,27 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
   const touchX = useRef<number | null>(null)
 
   const { persona_id: personaId, post_id: postId, title, body, tags, pillar, pillar_seq: pillarSeq } = value
-  const { generate_cards: generateCards, theme: themeId, cover_title: coverTitle, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
+  const { generate_cards: generateCards, theme: themeId, template: templateId, font: fontId, cover_title: coverTitle, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
+  const layout = LAYOUTS[templateId] ?? LAYOUTS.basic
+  const capacity = CAPACITIES[templateId] ?? CAPACITIES.basic
+  const font = FONTS.find((f) => f.id === fontId) ?? FONTS[0]
+  const paper = useMemo(() => (layout.paper ? paperOf(theme) : null), [layout.paper, theme])
+
+  // 预览阶段就把字体拉起来（否则手写体卡片在导出前一直显示系统黑体）
+  useEffect(() => {
+    loadCardFont(font).catch(() => {})
+  }, [font])
 
   const cards = useMemo<CardSpec[]>(() => {
     // 封面主标优先用 cover_title（钩子），留空回退到笔记标题；两者在信息流里是独立展示位
     const list: CardSpec[] = [{ kind: 'cover', text: coverTitle.trim() || title || '标题待填写' }]
-    splitBody(body).forEach((text, i) => list.push({ kind: 'content', index: i, text }))
+    splitBody(body, capacity).forEach((text, i) => list.push({ kind: 'content', index: i, text }))
     if (withTagsCard && tags.length > 0) list.push({ kind: 'tags' })
     if (withDisclaimer) list.push({ kind: 'disclaimer' })
     return list
-  }, [coverTitle, title, body, tags, withTagsCard, withDisclaimer])
+  }, [coverTitle, title, body, tags, withTagsCard, withDisclaimer, capacity])
 
   const cardSlides = useMemo<Slide[]>(
     () => generateCards
@@ -567,6 +794,10 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
     <CardView
       spec={spec}
       theme={theme}
+      templateId={templateId}
+      layout={layout}
+      paper={paper}
+      fontFamily={font.family}
       personaName={personaName}
       brand={brand}
       coverSub={coverSub}
@@ -578,10 +809,20 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
     />
   )
 
+  // 导出参数：自定义字体走 fontEmbedCSS（预取一次 data URL，全部卡片复用）；
+  // 系统字体走 skipFonts，避免把页面上其它 @font-face 一起内联进每张卡。
+  const exportOptions = async () => {
+    const css = await loadCardFont(font)
+    const backgroundColor = paper ? paper.backdrop : theme.bg
+    return css
+      ? { pixelRatio: 2, backgroundColor, fontEmbedCSS: css }
+      : { pixelRatio: 2, backgroundColor, skipFonts: true }
+  }
+
   const exportOne = async (idx: number, filename?: string) => {
     const node = cardRefs.current[idx]
     if (!node) return
-    const dataUrl = await toPng(node, { pixelRatio: 2, backgroundColor: theme.bg })
+    const dataUrl = await toPng(node, await exportOptions())
     const a = document.createElement('a')
     a.download = filename || `${fileNameBase}-${String(idx + 1).padStart(2, '0')}.png`
     a.href = dataUrl
@@ -608,6 +849,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
     }
     setPacking(true)
     try {
+      const options = await exportOptions()
       const files: File[] = []
       for (const [pos, slide] of slides.entries()) {
         const num = String(pos + 1).padStart(2, '0')
@@ -615,7 +857,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
           const node = cardRefs.current[slide.cardIdx]
           if (!node) throw new Error('图卡渲染节点缺失')
           // toBlob 直接产出 Blob，避免 fetch(data:) 受 CSP connect-src 限制
-          const cardBlob = await toBlob(node, { pixelRatio: 2, backgroundColor: theme.bg })
+          const cardBlob = await toBlob(node, options)
           if (!cardBlob) throw new Error(`图卡渲染失败（第 ${pos + 1} 张）`)
           files.push(new File([cardBlob], `${num}.png`, { type: 'image/png' }))
         } else {

@@ -7,6 +7,7 @@
 """
 
 import logging
+import mimetypes
 import os
 import pathlib
 
@@ -37,6 +38,11 @@ app.add_middleware(
 )
 
 app.include_router(router)
+
+# 容器内 Python 的 mimetypes 不一定认识 woff2（会回 application/octet-stream），
+# 显式注册，避免浏览器对 @font-face 的 MIME 挑剔导致字体加载失败
+mimetypes.add_type('font/woff2', '.woff2')
+mimetypes.add_type('font/woff', '.woff')
 
 # 前端静态托管（/social/* → frontend/dist，SPA 单页无路由，html=True 即可）
 # 容器内路径 /srv/frontend/dist；本地开发 backend/../frontend/dist 同样成立
