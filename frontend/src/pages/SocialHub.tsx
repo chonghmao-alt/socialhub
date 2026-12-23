@@ -153,6 +153,10 @@ interface TradeDetailRow {
   close_date: string | null
   stock_leg_open: boolean
   assigned_shares: number | null
+  assigned_price: number | null
+  stock_mark_price: number | null
+  stock_mark_date: string | null
+  stock_float_estimated: boolean
 }
 
 interface TradeDetailGroup {
@@ -160,6 +164,7 @@ interface TradeDetailGroup {
   contracts: number
   qty: number
   pnl_cny: number
+  realized_pnl_cny: number
   fees_cny: number
   rows: TradeDetailRow[]
 }
@@ -2690,10 +2695,11 @@ const SocialHub: React.FC = () => {
         {!detailsLoading && detailsData && (
           <>
             <p style={{ marginBottom: 12 }}>
-              <small>汇率：USD→CNY {detailsData.fx.USD_TO_CNY} · HKD→CNY {detailsData.fx.HKD_TO_CNY}；盈亏为人民币折算（已实现口径，了结日归属）。仅用于核对，勿截图外传。</small>
+              <small>汇率：USD→CNY {detailsData.fx.USD_TO_CNY} · HKD→CNY {detailsData.fx.HKD_TO_CNY}；盈亏为人民币折算（已实现口径，了结日归属）。被指派未平股票腿的「股票盈亏」按了结日收盘价估算（标「估」），仅用于核对，勿截图外传。</small>
             </p>
             {detailsData.groups.map((group) => {
               const label = TRADE_OUTCOME_LABELS[group.outcome] || group.outcome
+              const hasFloatEstimate = group.rows.some((row) => row.stock_float_estimated)
               const columns: ColumnsType<TradeDetailRow> = [
                 { title: '市场', dataIndex: 'market', width: 60 },
                 { title: '标的', dataIndex: 'underlying', width: 110 },
@@ -2704,7 +2710,16 @@ const SocialHub: React.FC = () => {
                 { title: '张数', dataIndex: 'qty', width: 60, align: 'right' },
                 { title: '权利金', dataIndex: 'premium_native', width: 90, align: 'right', render: (v: number) => v.toLocaleString() },
                 { title: '期权盈亏', dataIndex: 'option_pnl_native', width: 95, align: 'right', render: (v: number) => v.toLocaleString() },
-                { title: '股票盈亏', dataIndex: 'stock_pnl_native', width: 95, align: 'right', render: (v: number) => v.toLocaleString() },
+                { title: '股票盈亏', dataIndex: 'stock_pnl_native', width: 110, align: 'right', render: (v: number, row: TradeDetailRow) => (
+                  <span>
+                    {v.toLocaleString()}
+                    {row.stock_float_estimated && (
+                      <Tooltip title={`按了结日收盘价 ${row.stock_mark_price}（${row.stock_mark_date}）× ${row.assigned_shares} 股估算，未计入已实现合计`}>
+                        <Tag style={{ marginLeft: 4 }} color="orange">估</Tag>
+                      </Tooltip>
+                    )}
+                  </span>
+                ) },
                 { title: '盈亏(¥)', dataIndex: 'pnl_cny', width: 100, align: 'right', render: (v: number) => <span style={{ color: v >= 0 ? '#cf1322' : '#3f8600' }}>{v.toLocaleString()}</span> },
                 { title: '手续费', dataIndex: 'fees_native', width: 80, align: 'right', render: (v: number) => v.toLocaleString() },
                 { title: '开仓日', dataIndex: 'open_date', width: 100 },
@@ -2726,6 +2741,9 @@ const SocialHub: React.FC = () => {
                     <strong>{label}</strong>
                     <span style={{ marginLeft: 8 }}>{group.contracts} 笔 · {group.qty} 张 · </span>
                     <span style={{ color: group.pnl_cny >= 0 ? '#cf1322' : '#3f8600' }}>{group.pnl_cny >= 0 ? '+' : ''}{group.pnl_cny.toLocaleString()} 元</span>
+                    {hasFloatEstimate && Math.abs(group.pnl_cny - group.realized_pnl_cny) > 0.005 && (
+                      <span style={{ marginLeft: 6, color: '#999' }}>（含股票浮盈估算，已实现 {group.realized_pnl_cny.toLocaleString()} 元）</span>
+                    )}
                     <span style={{ marginLeft: 8, color: '#999' }}>手续费 {group.fees_cny.toLocaleString()} 元</span>
                   </p>
                   <Table<TradeDetailRow>

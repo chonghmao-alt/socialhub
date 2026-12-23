@@ -1543,10 +1543,21 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     if assigned:
         pending_n = sum(int(row.get('n') or 0) for row in in_week_open)
         pending_pnl = sum(float(row.get('opt_pnl_cny') or 0) for row in in_week_open)
+        pending_float = [
+            float(row['stock_float_cny']) for row in in_week_open
+            if row.get('stock_float_cny') is not None
+        ]
         shares = sum(int(row.get('shares') or 0) for row in all_time_open)
         note = f"{len(notes) + 1}）被指派 {int(assigned.get('contracts') or 0)} 笔要说清楚："
         if pending_n:
-            note += f"其中 {pending_n} 笔接的股票还没平，{_money(pending_pnl)}只是权利金到手的部分，股票浮盈亏没算。"
+            note += f"其中 {pending_n} 笔接的股票还没平，{_money(pending_pnl)}只是权利金到手的部分。"
+            if pending_float:
+                note += (
+                    f"股票腿按了结日收盘价估算浮盈亏约 {_money(sum(pending_float))}，"
+                    '这是估算值，没计入上面的合计。'
+                )
+            else:
+                note += '股票浮盈亏没算。'
         else:
             note += '接的股票都已平掉，盈亏已计入。'
         if shares:
