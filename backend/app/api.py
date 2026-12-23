@@ -1514,10 +1514,9 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     wins = int(totals.get('wins') or 0)
     losses = int(totals.get('losses') or 0)
 
-    opened_n = sum(int(row.get('n') or 0) for row in opened)
-    opened_qty = sum(int(row.get('qty') or 0) for row in opened)
+    # 正文统一用「笔数」口径：未了结只给笔数 + 权利金金额，不出现张数
     active_n = sum(int(row.get('n') or 0) for row in active_now)
-    active_qty = sum(int(row.get('qty') or 0) for row in active_now)
+    active_premium = sum(float(row.get('premium_cny') or 0) for row in active_now)
 
     # 周标签：ISO 周号 + 日期区间，如 26-51W（12/14–12/20）；首屏图卡用
     week_label = ''
@@ -1575,7 +1574,7 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     lines += [
         '---',
         '',
-        f"新开仓 {opened_n} 笔 {opened_qty} 张，目前在场 {active_n} 笔 {active_qty} 张。",
+        f"目前未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。",
         '',
         '复盘：',
     ]
