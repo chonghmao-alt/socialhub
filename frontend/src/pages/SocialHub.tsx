@@ -2697,7 +2697,7 @@ const SocialHub: React.FC = () => {
         {!detailsLoading && detailsData && (
           <>
             <p style={{ marginBottom: 12 }}>
-              <small>汇率：USD→CNY {detailsData.fx.USD_TO_CNY} · HKD→CNY {detailsData.fx.HKD_TO_CNY}；盈亏为人民币折算（已实现口径，了结日归属）。被指派未平股票腿的「股票盈亏」按了结日收盘价估算（标「估」），仅用于核对，勿截图外传。</small>
+              <small>汇率：USD→CNY {detailsData.fx.USD_TO_CNY} · HKD→CNY {detailsData.fx.HKD_TO_CNY}；盈亏为人民币折算（了结日归属）。被指派未平股票腿的「股票盈亏」按了结日收盘价估算（标「估」）并已计入合计，仅用于核对，勿截图外传。</small>
             </p>
             {detailsData.groups.map((group) => {
               const label = TRADE_OUTCOME_LABELS[group.outcome] || group.outcome
@@ -2716,7 +2716,7 @@ const SocialHub: React.FC = () => {
                   <span>
                     {v.toLocaleString()}
                     {row.stock_float_estimated && (
-                      <Tooltip title={`按了结日收盘价 ${row.stock_mark_price}（${row.stock_mark_date}）× ${row.assigned_shares} 股估算，未计入已实现合计`}>
+                      <Tooltip title={`按了结日收盘价 ${row.stock_mark_price}（${row.stock_mark_date}）× ${row.assigned_shares} 股估算，已计入合计`}>
                         <Tag style={{ marginLeft: 4 }} color="orange">估</Tag>
                       </Tooltip>
                     )}

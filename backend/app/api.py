@@ -1521,10 +1521,15 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
 
     # --- 第 1 页：周标签 + 已了结合计 + 按结果拆解（同一笔钱的总分关系，放一页） ---
+    week_float = float(totals.get('stock_float_cny') or 0)
+    total_note = f"（已含手续费 {_money_plain(fees_cny)}"
+    if week_float:
+        total_note += f"；含未平股票腿浮盈亏 {_money(week_float)}"
+    total_note += '）'
     lines = [
         week_label,
         '',
-        f"这周了结 {contracts} 笔，合计 {_money(pnl_cny)}（已含手续费 {_money_plain(fees_cny)}）。",
+        f"这周了结 {contracts} 笔，合计 {_money(pnl_cny)}{total_note}。",
         '',
         '拆开看（已了结）：',
     ]
@@ -1545,7 +1550,7 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
             elif row.get('estimated'):
                 lines.append(
                     f"· {name}：接 {shares:,} 股，股票浮盈亏 {_money(leg_pnl)}"
-                    '（按了结日收盘价估算，未计入合计）'
+                    '（按了结日收盘价估算，已计入合计）'
                 )
             else:
                 lines.append(f"· {name}：接 {shares:,} 股，股票还没平，浮盈亏暂无行情可估（未计入合计）")
@@ -1575,7 +1580,10 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         shares = sum(int(row.get('shares') or 0) for row in all_time_open)
         note = f"{len(notes) + 1}）被指派 {int(assigned.get('contracts') or 0)} 笔："
         if pending_n:
-            note += f"其中 {pending_n} 笔接的股票还没平，权利金到手不等于落袋，股票腿的盈亏见上面。"
+            note += (
+                f"其中 {pending_n} 笔接的股票还没平，浮盈亏已按了结日收盘价计入合计，"
+                '但那是估算，股票卖出前不算落袋。'
+            )
         else:
             note += '接的股票都已平掉，盈亏已计入。'
         if shares:
@@ -1596,7 +1604,7 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         f"· {context.get('year')} 年至今：{_money(float(ytd.get('pnl_cny') or 0))}",
         f"· 累计：{_money(float(cumulative.get('pnl_cny') or 0))}"
         f"（{int(cumulative.get('contracts') or 0):,} 笔）",
-        '· 在持仓位的浮盈亏不在这个数里',
+        '· 其余在持仓位的浮盈亏不在这个数里',
         '',
         f"统计区间：{week_start} 至 {week_end}（北京时间）",
         '统计口径：' + '；'.join(
