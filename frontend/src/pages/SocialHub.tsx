@@ -170,11 +170,29 @@ interface TradeDetailGroup {
   rows: TradeDetailRow[]
 }
 
+interface TradeOpenRow {
+  market: string
+  currency: string
+  underlying: string
+  option_type: string | null
+  side: string | null
+  strike: number | null
+  expiry: string | null
+  qty: number
+  premium_native: number
+  premium_cny: number
+  fees_native: number
+  open_date: string | null
+  status: string | null
+}
+
 interface TradeDetailsData {
   week_start: string
   week_end: string
   fx: { USD_TO_CNY: number; HKD_TO_CNY: number }
   groups: TradeDetailGroup[]
+  open_positions?: TradeOpenRow[]
+  open_summary?: { contracts: number; qty: number; premium_cny: number }
 }
 
 interface TradeReviewDefaults {
@@ -2778,6 +2796,36 @@ const SocialHub: React.FC = () => {
               )
             })}
             {detailsData.groups.length === 0 && <p>该周没有已了结的交易。</p>}
+            {/* 未了结（在持）明细：与周窗口无关，取当前全部在持合约，权利金为开仓收到、尚未实现 */}
+            {(detailsData.open_positions || []).length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <p style={{ marginBottom: 6 }}>
+                  <strong>未了结（在持）</strong>
+                  <span style={{ marginLeft: 8 }}>{detailsData.open_summary?.contracts ?? detailsData.open_positions?.length} 笔 · {detailsData.open_summary?.qty ?? 0} 张 · </span>
+                  <span>权利金 {(detailsData.open_summary?.premium_cny ?? 0).toLocaleString()} 元</span>
+                  <span style={{ marginLeft: 8, color: '#999' }}>开仓收到、尚未实现，不计入上面的合计</span>
+                </p>
+                <Table<TradeOpenRow>
+                  size="small"
+                  rowKey={(row) => `${row.underlying}-${row.expiry}-${row.strike}-${row.option_type}-${row.open_date}-${row.qty}`}
+                  columns={[
+                    { title: '市场', dataIndex: 'market', width: 60 },
+                    { title: '标的', dataIndex: 'underlying', width: 110 },
+                    { title: '类型', dataIndex: 'option_type', width: 60 },
+                    { title: '方向', dataIndex: 'side', width: 70 },
+                    { title: '行权价', dataIndex: 'strike', width: 80, render: (v: number | null) => v ?? '—' },
+                    { title: '到期', dataIndex: 'expiry', width: 100 },
+                    { title: '张数', dataIndex: 'qty', width: 60, align: 'right' },
+                    { title: '权利金', dataIndex: 'premium_native', width: 90, align: 'right', render: (v: number) => v.toLocaleString() },
+                    { title: '权利金(¥)', dataIndex: 'premium_cny', width: 100, align: 'right', render: (v: number) => v.toLocaleString() },
+                    { title: '手续费', dataIndex: 'fees_native', width: 80, align: 'right', render: (v: number) => v.toLocaleString() },
+                    { title: '开仓日', dataIndex: 'open_date', width: 100 },
+                  ] as ColumnsType<TradeOpenRow>}
+                  dataSource={detailsData.open_positions}
+                  pagination={(detailsData.open_positions || []).length > 10 ? { pageSize: 10, size: 'small' } : false}
+                />
+              </div>
+            )}
           </>
         )}
         {!detailsLoading && !detailsData && <p>暂无数据</p>}
