@@ -1414,8 +1414,8 @@ async def generate_weekly_plan(
 # 「按周拉取交易数据 -> 冻结快照 -> 生成标题/正文/标签」。
 #
 # 合规硬约束（不靠人工自觉）：
-# - 上游聚合端点只返回金额与笔数（含标的名称与被指派股票腿盈亏），不含行权价/到期日/成交价
-#   等任何价位要素 —— 正文里写不出个股买卖价位；逐笔明细（含价位）仅进属主核对弹窗；
+# - 上游聚合端点只返回金额与笔数（含标的名称、被指派股票腿盈亏与行权价），
+#   不含成本价/现价/到期日 —— 正文里不会出现买卖成交价位；逐笔明细仅进属主核对弹窗；
 # - 正文模板强制带统计区间 + 统计口径 + 风险提示（置于正文末尾）；
 # - 本模块不生成任何二维码或外链。
 # ----------------------------------------------------------------------
@@ -1486,6 +1486,15 @@ def _money_short(value: float) -> str:
     return f"{sign}¥{abs(value):,.0f}"
 
 
+def _strike_text(value) -> str:
+    """行权价展示：去掉无意义尾零（400.0 → 400，62.5 → 62.5）。"""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{num:.4f}".rstrip('0').rstrip('.') or '0'
+
+
 def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dict:
     """把上游聚合数据渲染成标题/正文/标签（纯模板，不调 LLM，避免编造数字）。"""
     closed = payload.get('closed') or {}
@@ -1538,7 +1547,7 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
         lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(float(row.get('pnl_cny') or 0))}")
 
-    # 被指派股票腿盈亏（只有名称/方向/股数/金额，无任何价位要素）：真正的风险敞口，值得单独交代
+    # 被指派股票腿盈亏（名称/方向/股数/行权价/金额；不含成本价与现价）：真正的风险敞口，值得单独交代
     stock_legs = payload.get('assigned_stocks') or []
     if stock_legs:
         lines += ['', '被指派的股票腿：']
@@ -1548,16 +1557,18 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
             leg_pnl = float(row.get('stock_pnl_cny') or 0)
             # 卖 PUT / 买 CALL 被指派 = 买入股票；卖 CALL / 买 PUT 被指派 = 卖出股票
             action = '买入' if row.get('direction') == 'buy' else '卖出'
+            strike = row.get('strike')
+            strike_note = f"（行权价 {_strike_text(strike)}）" if strike is not None else ''
             if row.get('stock_leg_closed'):
-                lines.append(f"· {name}：被指派{action} {shares:,} 股，股票已平仓 {_money(leg_pnl)}")
+                lines.append(f"· {name}：被指派{action} {shares:,} 股{strike_note}，股票已平仓 {_money(leg_pnl)}")
             elif row.get('estimated'):
                 lines.append(
-                    f"· {name}：被指派{action} {shares:,} 股，股票浮盈亏 {_money(leg_pnl)}"
+                    f"· {name}：被指派{action} {shares:,} 股{strike_note}，股票浮盈亏 {_money(leg_pnl)}"
                     '（按了结日收盘价估算）'
                 )
             else:
                 lines.append(
-                    f"· {name}：被指派{action} {shares:,} 股，股票还没平，浮盈亏暂无行情可估"
+                    f"· {name}：被指派{action} {shares:,} 股{strike_note}，股票还没平，浮盈亏暂无行情可估"
                 )
 
     # --- 第 2 页：仓位与复盘 ---
