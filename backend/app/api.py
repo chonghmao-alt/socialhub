@@ -1414,7 +1414,7 @@ async def generate_weekly_plan(
 # 「按周拉取交易数据 -> 冻结快照 -> 生成标题/正文/标签」。
 #
 # 合规硬约束（不靠人工自觉）：
-# - 上游聚合端点只返回金额与笔数（含标的名称/分标的盈亏），不含行权价/到期日/成交价
+# - 上游聚合端点只返回金额与笔数（含标的名称与被指派股票腿盈亏），不含行权价/到期日/成交价
 #   等任何价位要素 —— 正文里写不出个股买卖价位；逐笔明细（含价位）仅进属主核对弹窗；
 # - 正文模板强制带统计区间 + 统计口径 + 风险提示（置于正文末尾）；
 # - 本模块不生成任何二维码或外链。
@@ -1532,22 +1532,25 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
         lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(float(row.get('pnl_cny') or 0))}")
 
-    # --- 第 2 页：分标的（已了结，只有名称/笔数/金额，无任何价位要素） ---
-    underlyings = closed.get('by_underlying') or []
-    if underlyings:
-        lines += ['---', '', '按标的看（已了结）：']
-        shown = underlyings[:12]
-        for row in shown:
-            lines.append(
-                f"· {row.get('name') or '其他'} {_money(float(row.get('pnl_cny') or 0))}"
-                f" · {int(row.get('contracts') or 0)} 笔"
-            )
-        if len(underlyings) > 12:
-            rest = underlyings[12:]
-            rest_pnl = sum(float(r.get('pnl_cny') or 0) for r in rest)
-            lines.append(f"· 其余 {len(rest)} 个标的合计 {_money(rest_pnl)}")
+    # 被指派股票腿盈亏（只有名称/股数/金额，无任何价位要素）：真正的风险敞口，值得单独交代
+    stock_legs = payload.get('assigned_stocks') or []
+    if stock_legs:
+        lines += ['', '被指派的股票腿：']
+        for row in stock_legs:
+            name = row.get('name') or '其他'
+            shares = int(row.get('shares') or 0)
+            leg_pnl = float(row.get('stock_pnl_cny') or 0)
+            if row.get('stock_leg_closed'):
+                lines.append(f"· {name}：接 {shares:,} 股，股票已平仓 {_money(leg_pnl)}（已计入合计）")
+            elif row.get('estimated'):
+                lines.append(
+                    f"· {name}：接 {shares:,} 股，股票浮盈亏 {_money(leg_pnl)}"
+                    '（按了结日收盘价估算，未计入合计）'
+                )
+            else:
+                lines.append(f"· {name}：接 {shares:,} 股，股票还没平，浮盈亏暂无行情可估（未计入合计）")
 
-    # --- 第 3 页：胜负与复盘 ---
+    # --- 第 2 页：胜负与复盘 ---
     lines += [
         '---',
         '',
@@ -1569,22 +1572,10 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     all_time_open = assigned_open.get('all_time') or []
     if assigned:
         pending_n = sum(int(row.get('n') or 0) for row in in_week_open)
-        pending_pnl = sum(float(row.get('opt_pnl_cny') or 0) for row in in_week_open)
-        pending_float = [
-            float(row['stock_float_cny']) for row in in_week_open
-            if row.get('stock_float_cny') is not None
-        ]
         shares = sum(int(row.get('shares') or 0) for row in all_time_open)
-        note = f"{len(notes) + 1}）被指派 {int(assigned.get('contracts') or 0)} 笔要说清楚："
+        note = f"{len(notes) + 1}）被指派 {int(assigned.get('contracts') or 0)} 笔："
         if pending_n:
-            note += f"其中 {pending_n} 笔接的股票还没平，{_money(pending_pnl)}只是权利金到手的部分。"
-            if pending_float:
-                note += (
-                    f"股票腿按了结日收盘价估算浮盈亏约 {_money(sum(pending_float))}，"
-                    '这是估算值，没计入上面的合计。'
-                )
-            else:
-                note += '股票浮盈亏没算。'
+            note += f"其中 {pending_n} 笔接的股票还没平，权利金到手不等于落袋，股票腿的盈亏见上面。"
         else:
             note += '接的股票都已平掉，盈亏已计入。'
         if shares:
