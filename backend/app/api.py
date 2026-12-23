@@ -1511,9 +1511,18 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     wins = int(totals.get('wins') or 0)
     losses = int(totals.get('losses') or 0)
 
-    # 正文统一用「笔数」口径：未了结只给笔数 + 权利金金额，不出现张数
+    # 正文统一用「笔数」口径：未了结只给笔数 + 权利金金额（人民币合计 + 原币拆分），不出现张数
     active_n = sum(int(row.get('n') or 0) for row in active_now)
     active_premium = sum(float(row.get('premium_cny') or 0) for row in active_now)
+    native_parts = []
+    for market, label in (('US', '美股'), ('HK', '港股')):
+        native = sum(
+            float(row.get('premium_native') or 0)
+            for row in active_now if (row.get('market') or '').upper() == market
+        )
+        if native:
+            native_parts.append(f"{label} {native:,.0f} {'美元' if market == 'US' else '港币'}")
+    active_native_note = f"（其中{'、'.join(native_parts)}）" if native_parts else ''
 
     # 周标签：ISO 周号 + 日期区间，如 26-51W（12/14–12/20）；首屏图卡用
     week_label = ''
@@ -1571,7 +1580,7 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     lines += [
         '---',
         '',
-        f"目前未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。",
+        f"目前未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}{active_native_note}。",
         '',
         '复盘：',
     ]
