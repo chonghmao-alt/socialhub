@@ -1495,8 +1495,16 @@ def _strike_text(value) -> str:
     return f"{num:.4f}".rstrip('0').rstrip('.') or '0'
 
 
-def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dict:
-    """把上游聚合数据渲染成标题/正文/标签（纯模板，不调 LLM，避免编造数字）。"""
+def _render_trade_review(
+    payload: dict,
+    persona: Optional[SocialPersona],
+    with_disclaimer_card: bool = True,
+) -> dict:
+    """把上游聚合数据渲染成标题/正文/标签（纯模板，不调 LLM，避免编造数字）。
+
+    风险提示与免责卡只留一处：默认由免责卡承担（免责卡渲染的就是 persona.disclaimer），
+    只有该篇关掉免责卡时才把风险提示写进正文，保证始终有一处。
+    """
     closed = payload.get('closed') or {}
     totals = closed.get('totals') or {}
     by_outcome = closed.get('by_outcome') or []
@@ -1615,11 +1623,12 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         notes.append(f"{len(notes) + 1}）本周没有亏损笔，但卖方的大亏通常出现在被指派之后，不在平仓名单里。")
     lines += notes
 
-    # 末尾只保留风险提示（合规必需）；全貌与统计区间/口径不再写入正文
-    lines += [
-        '',
-        '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
-    ]
+    # 风险提示与免责卡只留一处：免责卡开着就交给卡片，正文不再重复
+    if not with_disclaimer_card:
+        lines += [
+            '',
+            '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
+        ]
 
     # 标题：写明具体周号 + 带货币符号的金额；小红书标题 20 字上限，超了先去掉「复盘」
     amount = _money_short(pnl_cny)
@@ -1648,7 +1657,14 @@ async def apply_trade_review(post_id: int, payload: TradeReviewIn, db: Session =
         raise HTTPException(404, '帖子不存在')
     persona = db.query(SocialPersona).get(post.persona_id)
     data = await _fetch_weekly_review(payload.week_start)
-    draft = _render_trade_review(data, persona)
+    # 该篇关掉免责卡时才把风险提示写进正文，避免与免责卡重复
+    try:
+        card_cfg = json.loads(post.card_config) if post.card_config else {}
+    except (TypeError, ValueError):
+        card_cfg = {}
+    draft = _render_trade_review(
+        data, persona, with_disclaimer_card=card_cfg.get('with_disclaimer', True) is not False,
+    )
 
     review = db.query(SocialTradeReview).filter_by(post_id=post.id).first()
     if review is None:
