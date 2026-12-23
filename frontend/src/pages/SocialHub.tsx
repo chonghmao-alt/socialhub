@@ -579,7 +579,9 @@ const SocialHub: React.FC = () => {
   // 复制发布文案：标题 + 空行 + 发布文案（AI 总结，留空回退正文全文）+ 空行 + 话题标签，直接可粘进小红书输入框
   const copyPublishCaption = () => {
     if (!postDrawer) return
-    const main = postDrawer.caption || postDrawer.body || ''
+    // 回退正文时剥离图卡硬分页标记（单独成行的 ---），发布文本里不需要
+    const fallback = (postDrawer.body || '').replace(/\n\s*-{3,}\s*\n/g, '\n\n').replace(/^\s*-{3,}\s*\n/, '').trim()
+    const main = postDrawer.caption || fallback
     const text = `${postDrawer.title || ''}\n\n${main}${(postDrawer.tags || []).length ? `\n\n${(postDrawer.tags || []).map((t) => `#${t}`).join(' ')}` : ''}`
     navigator.clipboard
       .writeText(text)
@@ -2555,7 +2557,7 @@ const SocialHub: React.FC = () => {
                       </Tooltip>
                       {tradeDefaults?.updated_at && <small>默认配置更新于 {dayjs(tradeDefaults.updated_at).format('YYYY-MM-DD HH:mm')}</small>}
                     </Space>
-                    <small className="editor-long-note">数据只含聚合金额与笔数，不含标的代码、行权价、到期日；正文模板固定带统计区间、统计口径与风险提示。</small>
+                    <small className="editor-long-note">聚合数据只含金额与笔数（含标的名称/分标的盈亏），不含行权价、到期日、成交价等价位要素；逐笔明细仅在「查看上周明细」弹窗展示，不会写入对外内容。</small>
                   </div>
                 )}
                 <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={changeEditorPersona} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>

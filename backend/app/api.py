@@ -1412,8 +1412,9 @@ async def generate_weekly_plan(
 # 「按周拉取交易数据 -> 冻结快照 -> 生成标题/正文/标签」。
 #
 # 合规硬约束（不靠人工自觉）：
-# - 上游端点只返回聚合数字，不含标的代码/行权价/到期日，正文里无从写入个股要素；
-# - 正文模板强制带统计区间 + 统计口径 + 风险提示；
+# - 上游聚合端点只返回金额与笔数（含标的名称/分标的盈亏），不含行权价/到期日/成交价
+#   等任何价位要素 —— 正文里写不出个股买卖价位；逐笔明细（含价位）仅进属主核对弹窗；
+# - 正文模板强制带统计区间 + 统计口径 + 风险提示（置于正文末尾）；
 # - 本模块不生成任何二维码或外链。
 # ----------------------------------------------------------------------
 
@@ -1506,23 +1507,48 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     active_n = sum(int(row.get('n') or 0) for row in active_now)
     active_qty = sum(int(row.get('qty') or 0) for row in active_now)
 
+    # 周标签：ISO 周号 + 日期区间，如 26-52W（12/14–12/20）；首屏图卡用
+    week_label = ''
+    try:
+        iso_year, iso_week, _ = date.fromisoformat(week_start).isocalendar()
+        week_label = (
+            f"{iso_year % 100}-{iso_week}W"
+            f"（{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}）"
+        )
+    except ValueError:
+        week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
+
+    # --- 第 1 页：周标签 + 已了结合计（`---` 是图卡硬分页标记） ---
     lines = [
-        f"上周复盘｜{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}",
-        '',
-        f"统计区间：{week_start} 至 {week_end}（北京时间）",
-        '统计口径：' + '；'.join(
-            filter(None, [caliber.get('window'), caliber.get('pnl'), caliber.get('currency')])
-        ) + '。',
+        week_label,
         '',
         f"这周了结 {contracts} 笔，合计 {_money(pnl_cny)}（已含手续费 {_money_plain(fees_cny)}）。",
+        '---',
         '',
-        '拆开看：',
+        '拆开看（已了结）：',
     ]
     for row in by_outcome:
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
         lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(float(row.get('pnl_cny') or 0))}")
 
+    # 分标的（已了结，只有名称/笔数/金额，无任何价位要素）
+    underlyings = closed.get('by_underlying') or []
+    if underlyings:
+        lines += ['', '按标的看（已了结）：']
+        shown = underlyings[:12]
+        for row in shown:
+            lines.append(
+                f"· {row.get('name') or '其他'} {_money(float(row.get('pnl_cny') or 0))}"
+                f" · {int(row.get('contracts') or 0)} 笔"
+            )
+        if len(underlyings) > 12:
+            rest = underlyings[12:]
+            rest_pnl = sum(float(r.get('pnl_cny') or 0) for r in rest)
+            lines.append(f"· 其余 {len(rest)} 个标的合计 {_money(rest_pnl)}")
+
+    # --- 第 3 页：胜负与复盘 ---
     lines += [
+        '---',
         '',
         f"胜 {wins} 笔，负 {losses} 笔。新开仓 {opened_n} 笔 {opened_qty} 张，"
         f"目前在场 {active_n} 笔 {active_qty} 张。",
@@ -1572,12 +1598,18 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     ytd = context.get('year_to_date') or {}
     cumulative = context.get('cumulative') or {}
     lines += [
+        '---',
         '',
         '顺便交代全貌，避免只看一周：',
         f"· {context.get('year')} 年至今：{_money(float(ytd.get('pnl_cny') or 0))}",
         f"· 累计：{_money(float(cumulative.get('pnl_cny') or 0))}"
         f"（{int(cumulative.get('contracts') or 0):,} 笔）",
         '· 在持仓位的浮盈亏不在这个数里',
+        '',
+        f"统计区间：{week_start} 至 {week_end}（北京时间）",
+        '统计口径：' + '；'.join(
+            filter(None, [caliber.get('window'), caliber.get('pnl'), caliber.get('currency')])
+        ) + '。',
         '',
         '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
     ]

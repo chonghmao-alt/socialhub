@@ -293,7 +293,7 @@ class SocialTradeReview(Base):
     post_id = Column(BIGINT, ForeignKey('social_posts.id', ondelete='CASCADE'), nullable=False, unique=True)
     week_start = Column(Date, nullable=False, comment='统计周周一')
     week_end = Column(Date, nullable=False, comment='统计周周日')
-    payload = Column(Text, nullable=False, comment='上游返回的聚合数据 JSON（不含标的/行权价/到期日）')
+    payload = Column(Text, nullable=False, comment='上游返回的聚合数据 JSON（含标的名称/分标的盈亏，不含行权价/到期日/成交价）')
     source_url = Column(String(255), comment='数据来源端点')
     generated_at = Column(DateTime, comment='上游数据生成时间')
     created_at = Column(DateTime, nullable=False, default=datetime.now)
