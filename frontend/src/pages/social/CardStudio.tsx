@@ -24,6 +24,7 @@ export interface CardConfig {
   cover_title: string
   cover_sub: string
   brand: string
+  with_cover: boolean
   with_disclaimer: boolean
   with_tags_card: boolean
   with_watermark: boolean
@@ -39,6 +40,7 @@ export const DEFAULT_CARD_CONFIG: CardConfig = {
   cover_title: '',
   cover_sub: '',
   brand: 'Founder of OptionsOnSpot',
+  with_cover: true,
   with_disclaimer: true,
   with_tags_card: true,
   with_watermark: true,
@@ -58,6 +60,8 @@ export const normalizeCardConfig = (raw: unknown): CardConfig => {
     cover_title: typeof config.cover_title === 'string' ? config.cover_title : '',
     cover_sub: typeof config.cover_sub === 'string' ? config.cover_sub : '',
     brand: typeof config.brand === 'string' ? config.brand : DEFAULT_CARD_CONFIG.brand,
+    // 封面卡：关掉后第一张直接是正文页（交易周记这类首屏自带信息的内容用）
+    with_cover: config.with_cover !== false,
     with_disclaimer: config.with_disclaimer !== false,
     with_tags_card: config.with_tags_card !== false,
     with_watermark: config.with_watermark !== false,
@@ -780,7 +784,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
   const touchX = useRef<number | null>(null)
 
   const { persona_id: personaId, post_id: postId, title, body, caption: captionNote, tags, pillar, pillar_seq: pillarSeq } = value
-  const { generate_cards: generateCards, theme: themeId, template: templateId, font: fontId, font_scale: fontScaleId, cover_title: coverTitle, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
+  const { generate_cards: generateCards, theme: themeId, template: templateId, font: fontId, font_scale: fontScaleId, cover_title: coverTitle, cover_sub: coverSub, brand, with_cover: withCover, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
   const layout = LAYOUTS[templateId] ?? LAYOUTS.basic
@@ -797,12 +801,12 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
 
   const cards = useMemo<CardSpec[]>(() => {
     // 封面主标优先用 cover_title（钩子），留空回退到笔记标题；两者在信息流里是独立展示位
-    const list: CardSpec[] = [{ kind: 'cover', text: coverTitle.trim() || title || '标题待填写' }]
+    const list: CardSpec[] = withCover ? [{ kind: 'cover', text: coverTitle.trim() || title || '标题待填写' }] : []
     splitBody(body, capacity).forEach((text, i) => list.push({ kind: 'content', index: i, text }))
     if (withTagsCard && tags.length > 0) list.push({ kind: 'tags' })
     if (withDisclaimer) list.push({ kind: 'disclaimer' })
     return list
-  }, [coverTitle, title, body, tags, withTagsCard, withDisclaimer, capacity])
+  }, [withCover, coverTitle, title, body, tags, withTagsCard, withDisclaimer, capacity])
 
   const cardSlides = useMemo<Slide[]>(
     () => generateCards
@@ -1053,7 +1057,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
           按正文生成图卡
           <Switch size="small" checked={generateCards} onChange={(v) => onConfigChange({ generate_cards: v })} />
         </span>
-        <span className="pp-bar__hint">共 {slides.length} 张（图卡 {cardSlides.length} + 图片 {imageSlides.length}）· {slides[0]?.kind === 'card' ? '第一张为封面' : '第一张为上传图片'} · 布局示意</span>
+        <span className="pp-bar__hint">共 {slides.length} 张（图卡 {cardSlides.length} + 图片 {imageSlides.length}）· {slides[0]?.kind === 'card' ? (withCover ? '第一张为封面' : '第一张为正文页（无封面）') : '第一张为上传图片'} · 布局示意</span>
       </div>
 
       <div className={`pp-frame pp-frame--${device}`}>

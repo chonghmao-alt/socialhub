@@ -147,6 +147,8 @@ def _serialize_card_config(config: Optional[dict]) -> Optional[str]:
         'cover_title': str(config.get('cover_title') or '')[:40],
         'cover_sub': str(config.get('cover_sub') or '')[:40],
         'brand': str(config.get('brand') or '')[:120],
+        # 封面卡：关掉后第一张直接是正文页（交易周记首屏自带周标签与合计时用）
+        'with_cover': bool(config.get('with_cover', True)),
         'with_disclaimer': bool(config.get('with_disclaimer', True)),
         'with_tags_card': bool(config.get('with_tags_card', True)),
         'with_watermark': bool(config.get('with_watermark', True)),
