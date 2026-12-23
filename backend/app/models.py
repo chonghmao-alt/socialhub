@@ -278,3 +278,36 @@ class SocialPlanItem(Base):
             'post_id': self.post_id,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class SocialTradeReview(Base):
+    """交易复盘快照：某篇 trade_review 帖子对应的周交易数据。
+
+    快照必须冻结：周报是「那一周」的记录，不能随行情变动；上游不可达时
+    草稿仍可编辑；复盘内容可追溯。同一帖子只保留一份，重新生成即覆盖。
+    """
+
+    __tablename__ = 'social_trade_reviews'
+
+    id = Column(PK_TYPE, primary_key=True, autoincrement=True)
+    post_id = Column(BIGINT, ForeignKey('social_posts.id', ondelete='CASCADE'), nullable=False, unique=True)
+    week_start = Column(Date, nullable=False, comment='统计周周一')
+    week_end = Column(Date, nullable=False, comment='统计周周日')
+    payload = Column(Text, nullable=False, comment='上游返回的聚合数据 JSON（不含标的/行权价/到期日）')
+    source_url = Column(String(255), comment='数据来源端点')
+    generated_at = Column(DateTime, comment='上游数据生成时间')
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            'id': self.id,
+            'post_id': self.post_id,
+            'week_start': self.week_start.isoformat() if self.week_start else None,
+            'week_end': self.week_end.isoformat() if self.week_end else None,
+            'payload': _json_loads(self.payload, {}),
+            'source_url': self.source_url,
+            'generated_at': self.generated_at.isoformat() if self.generated_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None,
+        }

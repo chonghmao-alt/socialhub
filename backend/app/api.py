@@ -38,6 +38,7 @@ from .models import (
     SocialPlatform,
     SocialPost,
     SocialPublishRecord,
+    SocialTradeReview,
 )
 from .auth import AUTH_TOKEN, require_admin
 
@@ -266,7 +267,7 @@ class PostIn(BaseModel):
     persona_id: int
     plan_item_id: Optional[int] = None
     title: str = ''
-    note_type: Literal['video', 'image_text', 'long_text'] = 'image_text'
+    note_type: Literal['video', 'image_text', 'long_text', 'trade_review'] = 'image_text'
     body: str = ''
     caption: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
@@ -800,6 +801,8 @@ async def delete_post(post_id: int, db: Session = Depends(get_db)):
     except (TypeError, ValueError):
         media_ids = set()
     db.query(SocialPublishRecord).filter_by(post_id=post_id).delete()
+    # SQLite 默认不启用外键级联，交易复盘快照必须显式删除，否则留下孤儿行
+    db.query(SocialTradeReview).filter_by(post_id=post_id).delete()
     db.delete(post)
     db.commit()
     _cleanup_unreferenced_media(db, media_ids)
@@ -1056,7 +1059,8 @@ async def publish_post(post_id: int, payload: PublishIn, db: Session = Depends(g
         note_type = post.note_type or 'image_text'
         if note_type == 'video' and 'video' not in media_types:
             raise HTTPException(400, '视频笔记需要先添加视频素材')
-        if note_type == 'image_text' and 'image' not in media_types:
+        # trade_review 底层就是图文，素材要求与 image_text 一致
+        if note_type in ('image_text', 'trade_review') and 'image' not in media_types:
             raise HTTPException(400, '图文笔记需要至少添加一张图片')
 
     hits = _check_taboo(persona, post.title, post.body)
@@ -1398,3 +1402,226 @@ async def generate_weekly_plan(
         created.append(item)
     db.commit()
     return {'success': True, 'data': [c.to_dict() for c in created], 'plan': plan.to_dict()}
+
+
+# ----------------------------------------------------------------------
+# 交易复盘（note_type='trade_review'）
+#
+# 底层仍是图文笔记（素材/图卡/发布包全部复用 image_text 能力），额外提供
+# 「按周拉取交易数据 -> 冻结快照 -> 生成标题/正文/标签」。
+#
+# 合规硬约束（不靠人工自觉）：
+# - 上游端点只返回聚合数字，不含标的代码/行权价/到期日，正文里无从写入个股要素；
+# - 正文模板强制带统计区间 + 统计口径 + 风险提示；
+# - 本模块不生成任何二维码或外链。
+# ----------------------------------------------------------------------
+
+WEEKLY_REVIEW_URL = os.getenv('SOCIAL_WEEKLY_REVIEW_URL', '')
+WEEKLY_REVIEW_TOKEN = os.getenv('SOCIAL_WEEKLY_REVIEW_TOKEN', '')
+WEEKLY_REVIEW_TIMEOUT = float(os.getenv('SOCIAL_WEEKLY_REVIEW_TIMEOUT', '15'))
+
+# outcome 枚举 -> 中文表述，集中在这里避免各处自己造词
+OUTCOME_LABELS = {
+    'expired_otm': '到期作废',
+    'closed_profit': '提前平仓（盈利）',
+    'closed_loss': '提前平仓（亏损）',
+    'assigned': '被指派',
+}
+
+DEFAULT_RISK_NOTE = (
+    '期权卖方收益有限、亏损可能很大，被指派后需要接股票。'
+    '以上是个人实盘交易记录，不构成任何投资建议，据此操作风险自担。'
+)
+
+DEFAULT_REVIEW_TAGS = ['期权', '投资复盘', '期权卖方', '港股', '美股', '理财记录']
+
+
+class TradeReviewIn(BaseModel):
+    week_start: date = Field(..., description='周内任意一天，上游自动对齐到该周周一')
+    persona_id: Optional[int] = None
+
+
+async def _fetch_weekly_review(week_start: date) -> dict:
+    """向 quanterm 只读端点拉取某周聚合数据。"""
+    if not WEEKLY_REVIEW_URL or not WEEKLY_REVIEW_TOKEN:
+        raise HTTPException(503, '未配置 SOCIAL_WEEKLY_REVIEW_URL / SOCIAL_WEEKLY_REVIEW_TOKEN')
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=WEEKLY_REVIEW_TIMEOUT) as client:
+            response = await client.get(
+                WEEKLY_REVIEW_URL.rstrip('/'),
+                params={'week_start': week_start.isoformat()},
+                headers={'Authorization': f'Bearer {WEEKLY_REVIEW_TOKEN}'},
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f'周复盘数据源不可达: {exc}') from exc
+    if response.status_code != 200:
+        raise HTTPException(502, f'周复盘数据源返回 HTTP {response.status_code}')
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise HTTPException(502, '周复盘数据源返回非 JSON') from exc
+
+
+def _money(value: float) -> str:
+    sign = '+' if value >= 0 else '-'
+    return f"{sign}{abs(value):,.0f} 元"
+
+
+def _money_plain(value: float) -> str:
+    """无符号金额（手续费这类没有正负含义的数）。"""
+    return f"{abs(value):,.0f} 元"
+
+
+def _money_short(value: float) -> str:
+    """标题用的紧凑金额（小红书标题 20 字以内）。"""
+    if abs(value) >= 10000:
+        return f"{value / 10000:+.1f}万"
+    return f"{value:+,.0f}元"
+
+
+def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dict:
+    """把上游聚合数据渲染成标题/正文/标签（纯模板，不调 LLM，避免编造数字）。"""
+    closed = payload.get('closed') or {}
+    totals = closed.get('totals') or {}
+    by_outcome = closed.get('by_outcome') or []
+    opened = payload.get('opened') or []
+    active_now = payload.get('active_now') or []
+    assigned_open = payload.get('assigned_stock_open') or {}
+    context = payload.get('context') or {}
+    caliber = payload.get('caliber') or {}
+
+    week_start = payload.get('week_start') or ''
+    week_end = payload.get('week_end') or ''
+    contracts = int(totals.get('contracts') or 0)
+    pnl_cny = float(totals.get('pnl_cny') or 0)
+    fees_cny = float(totals.get('fees_cny') or 0)
+    wins = int(totals.get('wins') or 0)
+    losses = int(totals.get('losses') or 0)
+
+    opened_n = sum(int(row.get('n') or 0) for row in opened)
+    opened_qty = sum(int(row.get('qty') or 0) for row in opened)
+    active_n = sum(int(row.get('n') or 0) for row in active_now)
+    active_qty = sum(int(row.get('qty') or 0) for row in active_now)
+
+    lines = [
+        f"上周复盘｜{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}",
+        '',
+        f"统计区间：{week_start} 至 {week_end}（北京时间）",
+        '统计口径：' + '；'.join(
+            filter(None, [caliber.get('window'), caliber.get('pnl'), caliber.get('currency')])
+        ) + '。',
+        '',
+        f"这周了结 {contracts} 笔，合计 {_money(pnl_cny)}（已含手续费 {_money_plain(fees_cny)}）。",
+        '',
+        '拆开看：',
+    ]
+    for row in by_outcome:
+        label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
+        lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(float(row.get('pnl_cny') or 0))}")
+
+    lines += [
+        '',
+        f"胜 {wins} 笔，负 {losses} 笔。新开仓 {opened_n} 笔 {opened_qty} 张，"
+        f"目前在场 {active_n} 笔 {active_qty} 张。",
+        '',
+        '复盘：',
+    ]
+
+    notes = []
+    expired = next((r for r in by_outcome if r.get('outcome') == 'expired_otm'), None)
+    if expired and contracts:
+        notes.append(
+            f"1）钱主要是「到期作废」赚的，{contracts} 笔里 {int(expired.get('contracts') or 0)} 笔都是。"
+            '卖方结构就是大部分小赚、极少数大亏，这周刚好没踩到大亏，不代表结构变了。'
+        )
+    assigned = next((r for r in by_outcome if r.get('outcome') == 'assigned'), None)
+    in_week_open = assigned_open.get('in_week') or []
+    all_time_open = assigned_open.get('all_time') or []
+    if assigned:
+        pending_n = sum(int(row.get('n') or 0) for row in in_week_open)
+        pending_pnl = sum(float(row.get('opt_pnl_cny') or 0) for row in in_week_open)
+        shares = sum(int(row.get('shares') or 0) for row in all_time_open)
+        note = f"{len(notes) + 1}）被指派 {int(assigned.get('contracts') or 0)} 笔要说清楚："
+        if pending_n:
+            note += f"其中 {pending_n} 笔接的股票还没平，{_money(pending_pnl)}只是权利金到手的部分，股票浮盈亏没算。"
+        else:
+            note += '接的股票都已平掉，盈亏已计入。'
+        if shares:
+            note += f"目前全部未平的被指派股票还有 {shares:,} 股，这是最大的隐患。"
+        notes.append(note)
+    if losses:
+        notes.append(f"{len(notes) + 1}）本周有 {losses} 笔亏损，合计 {_money(float(totals.get('loss_pnl_cny') or 0))}。")
+    else:
+        notes.append(f"{len(notes) + 1}）本周没有亏损笔，但卖方的大亏通常出现在被指派之后，不在平仓名单里。")
+    lines += notes
+
+    ytd = context.get('year_to_date') or {}
+    cumulative = context.get('cumulative') or {}
+    lines += [
+        '',
+        '顺便交代全貌，避免只看一周：',
+        f"· {context.get('year')} 年至今：{_money(float(ytd.get('pnl_cny') or 0))}",
+        f"· 累计：{_money(float(cumulative.get('pnl_cny') or 0))}"
+        f"（{int(cumulative.get('contracts') or 0):,} 笔）",
+        '· 在持仓位的浮盈亏不在这个数里',
+        '',
+        '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
+    ]
+
+    title = f"上周复盘｜{contracts}笔了结，{_money_short(pnl_cny)}"
+    return {'title': title[:20], 'body': '\n'.join(lines), 'tags': list(DEFAULT_REVIEW_TAGS)}
+
+
+@router.post("/trade-reviews/preview", dependencies=[Depends(require_admin)])
+async def preview_trade_review(payload: TradeReviewIn, db: Session = Depends(get_db)):
+    """只拉取 + 渲染，不落库，用于挑周和确认口径。"""
+    persona = db.query(SocialPersona).get(payload.persona_id) if payload.persona_id else None
+    data = await _fetch_weekly_review(payload.week_start)
+    return {'success': True, 'data': {'payload': data, 'draft': _render_trade_review(data, persona)}}
+
+
+@router.post("/posts/{post_id}/trade-review", dependencies=[Depends(require_admin)])
+async def apply_trade_review(post_id: int, payload: TradeReviewIn, db: Session = Depends(get_db)):
+    """拉取周数据 -> 覆盖式写入快照 -> 用模板填充帖子（保留已有素材与图卡配置）。"""
+    post = db.query(SocialPost).get(post_id)
+    if not post:
+        raise HTTPException(404, '帖子不存在')
+    persona = db.query(SocialPersona).get(post.persona_id)
+    data = await _fetch_weekly_review(payload.week_start)
+    draft = _render_trade_review(data, persona)
+
+    review = db.query(SocialTradeReview).filter_by(post_id=post.id).first()
+    if review is None:
+        review = SocialTradeReview(post_id=post.id)
+        db.add(review)
+    review.week_start = date.fromisoformat(data['week_start'])
+    review.week_end = date.fromisoformat(data['week_end'])
+    review.payload = json.dumps(data, ensure_ascii=False)
+    review.source_url = WEEKLY_REVIEW_URL
+    review.generated_at = (
+        datetime.fromisoformat(data['generated_at']) if data.get('generated_at') else None
+    )
+
+    post.note_type = 'trade_review'
+    post.source = 'data'
+    post.title = draft['title']
+    post.body = draft['body']
+    post.tags = json.dumps(draft['tags'], ensure_ascii=False)
+    post.taboo_hits = json.dumps(
+        _check_taboo(persona, post.title, f"{post.body}\n{post.caption or ''}"), ensure_ascii=False,
+    )
+    post.version = (post.version or 1) + 1
+    db.commit()
+    db.refresh(post)
+    db.refresh(review)
+    return {'success': True, 'data': post.to_dict(), 'review': review.to_dict()}
+
+
+@router.get("/posts/{post_id}/trade-review")
+async def get_trade_review(post_id: int, db: Session = Depends(get_db)):
+    review = db.query(SocialTradeReview).filter_by(post_id=post_id).first()
+    if not review:
+        raise HTTPException(404, '该帖子还没有交易复盘快照')
+    return {'success': True, 'data': review.to_dict()}

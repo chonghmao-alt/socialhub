@@ -51,6 +51,7 @@ import {
   WarningOutlined,
   VideoCameraOutlined,
   FileImageOutlined,
+  BarChartOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 
@@ -90,7 +91,7 @@ export interface Persona {
   enabled: boolean
 }
 
-type NoteType = 'video' | 'image_text' | 'long_text'
+type NoteType = 'video' | 'image_text' | 'long_text' | 'trade_review'
 type MediaType = 'image' | 'video'
 
 interface MediaAsset {
@@ -120,6 +121,13 @@ export interface Post {
   scheduled_at: string | null
   taboo_hits: string[]
   version: number
+  updated_at: string | null
+}
+
+interface TradeReviewSnapshot {
+  week_start: string
+  week_end: string
+  generated_at: string | null
   updated_at: string | null
 }
 
@@ -215,7 +223,11 @@ const NOTE_TYPE_META: Record<NoteType, { label: string; icon: React.ReactNode }>
   image_text: { label: '图文', icon: <FileImageOutlined /> },
   long_text: { label: '长文', icon: <FileTextOutlined /> },
   video: { label: '视频', icon: <VideoCameraOutlined /> },
+  trade_review: { label: '交易复盘', icon: <BarChartOutlined /> },
 }
+
+// 交易复盘底层就是图文：素材要求、图卡与预览全部按图文处理
+const isImageNoteType = (noteType?: string | null) => (noteType || 'image_text') === 'image_text' || noteType === 'trade_review'
 
 const isVideoFile = (file: File): boolean => file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(file.name)
 
@@ -292,6 +304,11 @@ const SocialHub: React.FC = () => {
   const [postRecords, setPostRecords] = useState<PublishRecord[]>([])
   const [bundlePacking, setBundlePacking] = useState(false)
   const cardStudioRef = useRef<CardStudioHandle>(null)
+
+  // 交易复盘：周选择 + 生成状态 + 已落库的快照信息
+  const [reviewWeek, setReviewWeek] = useState<dayjs.Dayjs | null>(null)
+  const [reviewLoading, setReviewLoading] = useState(false)
+  const [reviewSnapshot, setReviewSnapshot] = useState<TradeReviewSnapshot | null>(null)
 
   // 访问令牌弹窗
   const [tokenModal, setTokenModal] = useState(false)
@@ -687,6 +704,49 @@ const SocialHub: React.FC = () => {
       setSavingPost(false)
     }
   }
+
+  // 交易复盘：拉取某周聚合数据 -> 服务端落快照并回填标题/正文/标签
+  const generateTradeReview = async () => {
+    if (!postDrawer || reviewLoading) return
+    if (!postDrawer.id) {
+      message.warning('请先保存草稿，再生成周交易数据')
+      return
+    }
+    const week = reviewWeek ?? dayjs().subtract(1, 'week')
+    setReviewLoading(true)
+    try {
+      const res = await api<{ data?: Post; review?: TradeReviewSnapshot }>(
+        `/api/social/posts/${postDrawer.id}/trade-review`,
+        { method: 'POST', body: JSON.stringify({ week_start: week.format('YYYY-MM-DD') }) },
+      )
+      if (res.data) {
+        const next = { ...postDrawer, ...res.data }
+        setPostDrawer(next)
+        initialPostSnapshot.current = snapshotPost(next)
+        setReviewSnapshot(res.review || null)
+        message.success('已生成周交易数据并回填标题/正文/标签')
+        loadAll()
+      }
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setReviewLoading(false)
+    }
+  }
+
+  // 打开已生成的交易复盘笔记时，回显快照覆盖的周区间
+  useEffect(() => {
+    const postId = postDrawer?.id
+    if (!postId || postDrawer?.note_type !== 'trade_review') {
+      setReviewSnapshot(null)
+      return
+    }
+    let cancelled = false
+    api<{ data?: TradeReviewSnapshot }>(`/api/social/posts/${postId}/trade-review`)
+      .then((res) => { if (!cancelled) setReviewSnapshot(res.data || null) })
+      .catch(() => { if (!cancelled) setReviewSnapshot(null) })
+    return () => { cancelled = true }
+  }, [postDrawer?.id, postDrawer?.note_type])
 
   const openPostEditor = (post: Post) => {
     setPendingMedia([])
@@ -2321,10 +2381,11 @@ const SocialHub: React.FC = () => {
                     { label: <span><FileImageOutlined /> 上传图文</span>, value: 'image_text' },
                     { label: <span><VideoCameraOutlined /> 上传视频</span>, value: 'video' },
                     { label: <span><FileTextOutlined /> 写长文</span>, value: 'long_text' },
+                    { label: <span><BarChartOutlined /> 交易复盘</span>, value: 'trade_review' },
                   ]}
                 />
               </div>}
-              <p>{!isXhsNote ? '编辑常规社交帖子，保存后可复制文案并在对应平台发布。' : postDrawer.note_type === 'video' ? '上传视频素材，填写标题和描述；发布仍需前往小红书手动完成。' : postDrawer.note_type === 'long_text' ? '撰写长篇内容，可附图片；长文暂不提供图卡拆分导出。' : '在左侧填写内容，右侧可切换手机（图文上下）/ 电脑（图文左右）视图。'}</p>
+              <p>{!isXhsNote ? '编辑常规社交帖子，保存后可复制文案并在对应平台发布。' : postDrawer.note_type === 'video' ? '上传视频素材，填写标题和描述；发布仍需前往小红书手动完成。' : postDrawer.note_type === 'long_text' ? '撰写长篇内容，可附图片；长文暂不提供图卡拆分导出。' : postDrawer.note_type === 'trade_review' ? '底层是图文笔记，额外可按周拉取交易数据自动生成标题/正文/标签。' : '在左侧填写内容，右侧可切换手机（图文上下）/ 电脑（图文左右）视图。'}</p>
             </div>
 
             {liveTabooHits.length > 0 && <Alert type="error" showIcon message={<span>检测到可能的红线词（点击词可直接定位）：{renderTabooHits()}</span>} description="调整内容后再保存；发布前服务端仍会执行最终校验。" />}
@@ -2332,6 +2393,18 @@ const SocialHub: React.FC = () => {
 
             <div className="editor-layout">
               <section className="editor-fields">
+                {postDrawer.note_type === 'trade_review' && (
+                  <div className="editor-field editor-trade-review">
+                    <label>周交易数据 <span>按周拉取聚合数据（了结日口径），自动生成标题/正文/标签</span></label>
+                    <Space wrap>
+                      <DatePicker picker="week" value={reviewWeek} onChange={(value) => setReviewWeek(value)} placeholder="默认上周" />
+                      <Button type="primary" ghost icon={<BarChartOutlined />} loading={reviewLoading} disabled={!postDrawer.id} onClick={generateTradeReview}>生成周数据</Button>
+                    </Space>
+                    {!postDrawer.id && <small className="editor-long-note">先保存草稿，才能生成周数据</small>}
+                    {reviewSnapshot && <small className="editor-long-note">当前快照：{reviewSnapshot.week_start} ~ {reviewSnapshot.week_end}{reviewSnapshot.generated_at ? ` · 数据生成于 ${dayjs(reviewSnapshot.generated_at).format('YYYY-MM-DD HH:mm')}` : ''}</small>}
+                    <small className="editor-long-note">数据只含聚合金额与笔数，不含标的代码、行权价、到期日；正文模板固定带统计区间、统计口径与风险提示。</small>
+                  </div>
+                )}
                 <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={changeEditorPersona} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>
                 {isXhsNote && <div className="editor-field"><label>文章分类 <span>{(() => { if (!postDrawer.pillar) return '来自账号的内容支柱，可在账号设置维护'; const n = posts.filter((p) => p.persona_id === postDrawer.persona_id && p.pillar === postDrawer.pillar).length; const seq = postDrawer.id ? postDrawer.pillar_seq : null; return seq ? `该分类已有 ${n} 篇 · 本篇编号 ${String(seq).padStart(2, '0')}` : `该分类已有 ${n} 篇 · 保存后自动编号` })()}</span></label><Select allowClear placeholder="可选" value={postDrawer.pillar || undefined} options={(editingPersona?.content_pillars || []).map((pillar) => ({ label: pillar.name, value: pillar.name }))} onChange={(value) => setPostDrawer({ ...postDrawer, pillar: value || null, pillar_seq: null })} /></div>}
                 <div className="editor-field"><label>标题 <span>{isXhsNote ? '小红书建议 20 字以内' : '清晰简洁地表达主题'}</span></label>
@@ -2393,7 +2466,7 @@ const SocialHub: React.FC = () => {
                     })}
                   </div>
                 </div>}
-                {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' && <>
+                {isXhsNote && isImageNoteType(postDrawer.note_type) && <>
                   <div className="editor-field"><label>封面主标题 <span>印在封面图卡上的钩子，留空则用笔记标题</span></label><Input placeholder="留空则用笔记标题" maxLength={40} value={editorCardConfig.cover_title} onChange={(e) => updateCardConfig({ cover_title: e.target.value })} /></div>
                   <div className="editor-field"><label>封面副标题 <span>印在封面图卡上，可留空</span></label><Input placeholder="一句话钩子" maxLength={40} value={editorCardConfig.cover_sub} onChange={(e) => updateCardConfig({ cover_sub: e.target.value })} /></div>
                   <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} title={`纸张版式推荐搭配：${FONTS.find((f) => f.id === t.fontHint)?.name ?? ''}`} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
@@ -2431,7 +2504,7 @@ const SocialHub: React.FC = () => {
               </section>
               <aside className="editor-preview-column">
                 <div className="editor-preview-heading"><div><span className="studio-eyebrow">LIVE PREVIEW</span><h3>{!isXhsNote ? '帖子预览' : postDrawer.note_type === 'video' ? '视频笔记预览' : postDrawer.note_type === 'long_text' ? '长文阅读预览' : '发布效果预览'}</h3></div><span className={liveTabooHits.length ? 'editor-check is-warning' : 'editor-check'}><i />{liveTabooHits.length ? '需检查' : '文案检查通过'}</span></div>
-                {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' ? (
+                {isXhsNote && isImageNoteType(postDrawer.note_type) ? (
                   <CardStudio
                     ref={cardStudioRef}
                     key={`${postDrawer.id || 'new'}-${postDrawer.persona_id}`}
