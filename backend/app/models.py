@@ -138,6 +138,7 @@ class SocialPost(Base):
     title = Column(String(255), nullable=False, default='')
     note_type = Column(String(24), nullable=False, default='image_text', comment='video / image_text / long_text')
     body = Column(Text, nullable=False, default='')
+    caption = Column(Text, comment='发布文案：粘贴到平台笔记正文的总结版（AI 生成或手写，与图卡内容互补）')
     tags = Column(Text, comment='标签 JSON 数组')
     media_assets = Column(Text, comment='媒体附件 JSON 数组')
     card_config = Column(Text, comment='图卡与排版配置 JSON')
@@ -160,6 +161,7 @@ class SocialPost(Base):
             'title': self.title,
             'note_type': self.note_type or 'image_text',
             'body': self.body,
+            'caption': self.caption,
             'tags': _json_loads(self.tags, []),
             'media_assets': _json_loads(self.media_assets, []),
             'card_config': _json_loads(self.card_config, None),

@@ -335,8 +335,9 @@ body,
 
 .post-editor-drawer .ant-drawer-header { padding: 18px 26px; border-bottom-color: #242c2e; background: #111619; }
 .post-editor-drawer .ant-drawer-body { padding: 24px 26px; background: #0d1114; }
-.editor-drawer-title { display: flex; flex-direction: column; gap: 3px; }
-.editor-drawer-title strong { color: #e5ece8; font-size: 16px; }
+.editor-drawer-title { display: flex; align-items: center; gap: 8px; }
+.editor-drawer-title strong { color: #e5ece8; font-size: 15px; }
+.editor-drawer-title .ant-tag { margin: 0; }
 .editor-drawer-title small { color: #7d8984; font-size: 10px; font-weight: 400; }
 .editor-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(300px, .85fr); align-items: start; gap: 28px; max-width: 1080px; margin: 0 auto; }
 .editor-fields { display: flex; flex-direction: column; gap: 18px; }
@@ -549,6 +550,11 @@ body,
 .pp-gallery__dots button.is-active { background: #7fd8b3; }
 .pp-copy { display: flex; min-width: 0; min-height: 0; flex-direction: column; gap: 9px; padding: 16px; overflow: auto; }
 .pp-copy__title { margin: 0; color: #eef2ef; font-size: 15px; font-weight: 650; line-height: 1.5; }
+.pp-copy__source { color: #76847d; font-size: 10px; }
+.editor-publish-field { display: flex; flex-direction: column; gap: 8px; }
+.editor-publish-record { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid #e2eae5; border-radius: 8px; background: #fbfdfc; font-size: 12px; }
+.editor-publish-record__meta { flex: 1; min-width: 0; color: #52645a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-publish-actions { display: flex; align-items: center; gap: 10px; }
 .pp-copy__body { margin: 0; color: #c3ccc7; font-size: 12px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pp-copy__body.is-clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
 .pp-copy__more { align-self: flex-start; padding: 0; border: 0; background: none; color: #8aa9c9; font-size: 11px; cursor: pointer; }

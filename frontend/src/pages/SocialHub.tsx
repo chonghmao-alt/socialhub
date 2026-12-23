@@ -26,7 +26,7 @@ import {
 import type { InputRef } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio, { DEFAULT_CARD_CONFIG, FONTS, TEMPLATES, normalizeCardConfig, THEMES, type CardConfig, type CardStudioHandle } from './social/CardStudio'
+import CardStudio, { DEFAULT_CARD_CONFIG, FONTS, FONT_SCALES, TEMPLATES, normalizeCardConfig, THEMES, type CardConfig, type CardStudioHandle } from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -108,6 +108,7 @@ export interface Post {
   title: string
   note_type: NoteType
   body: string
+  caption: string | null
   tags: string[]
   media_assets: MediaAsset[]
   card_config: CardConfig | null
@@ -166,16 +167,38 @@ const UNAUTHORIZED_MESSAGE = '访问令牌缺失或不正确，请在弹窗中�
 
 const readAuthToken = (): string => localStorage.getItem(AUTH_TOKEN_KEY) || ''
 
-const api = async <T,>(url: string, options?: RequestInit): Promise<T> => {
+// 带超时的 fetch：请求挂死（如部署重启窗口连接被截断）时中止并报错，而不是永远转圈
+const fetchWithTimeout = (url: string, options: RequestInit = {}, timeoutMs = 45000): Promise<Response> => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer))
+}
+
+const TIMEOUT_MESSAGE = '请求超时，请检查网络后重试'
+
+const api = async <T,>(url: string, options?: RequestInit & { timeoutMs?: number }): Promise<T> => {
   const token = readAuthToken()
-  const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    ...options,
-  })
-  const data = await res.json()
+  const { timeoutMs, ...rest } = options || {}
+  let res: Response
+  let data: { detail?: string; message?: string }
+  try {
+    res = await fetchWithTimeout(url, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      ...rest,
+    }, timeoutMs ?? 45000)
+    try {
+      data = await res.json()
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw new Error(TIMEOUT_MESSAGE)
+      throw new Error('响应异常（网络中断），请重试')
+    }
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw new Error(TIMEOUT_MESSAGE)
+    throw e
+  }
   if (!res.ok) {
     if (res.status === 401) {
       window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
@@ -183,7 +206,7 @@ const api = async <T,>(url: string, options?: RequestInit): Promise<T> => {
     }
     throw new Error(data.detail || data.message || `请求失败 ${res.status}`)
   }
-  return data
+  return data as T
 }
 
 // ==================== 常量 ====================
@@ -262,6 +285,11 @@ const SocialHub: React.FC = () => {
   const [pendingMedia, setPendingMedia] = useState<File[]>([])
   const [mediaPreviewUrls, setMediaPreviewUrls] = useState<Record<string, string>>({})
   const [savingPost, setSavingPost] = useState(false)
+  const [summarizing, setSummarizing] = useState(false)
+  const [publishSaving, setPublishSaving] = useState(false)
+  const [publishUrl, setPublishUrl] = useState('')
+  const [publishNotes, setPublishNotes] = useState('')
+  const [postRecords, setPostRecords] = useState<PublishRecord[]>([])
   const [bundlePacking, setBundlePacking] = useState(false)
   const cardStudioRef = useRef<CardStudioHandle>(null)
 
@@ -281,6 +309,7 @@ const SocialHub: React.FC = () => {
     title: post?.title || '',
     note_type: post?.note_type || 'image_text',
     body: post?.body || '',
+    caption: post?.caption || '',
     tags: post?.tags || [],
     media_assets: post?.media_assets || [],
     card_config: normalizeCardConfig(post?.card_config),
@@ -306,43 +335,6 @@ const SocialHub: React.FC = () => {
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
   }, [openTokenModal])
-
-  useEffect(() => {
-    let cancelled = false
-    const objectUrls: string[] = []
-    const loadPreviews = async () => {
-      const urls: Record<string, string> = {}
-      for (const [index, file] of pendingMedia.entries()) {
-        const key = `pending-${index}-${file.name}-${file.lastModified}`
-        const url = URL.createObjectURL(file)
-        objectUrls.push(url)
-        urls[key] = url
-      }
-      for (const asset of postDrawer?.media_assets || []) {
-        try {
-          const response = await fetch(`/api/social/media/${asset.id}`, {
-            headers: { Authorization: `Bearer ${readAuthToken()}` },
-          })
-          if (response.status === 401) {
-            window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
-            continue
-          }
-          if (!response.ok) continue
-          const url = URL.createObjectURL(await response.blob())
-          objectUrls.push(url)
-          urls[asset.id] = url
-        } catch {
-          continue
-        }
-      }
-      if (!cancelled) setMediaPreviewUrls(urls)
-    }
-    loadPreviews()
-    return () => {
-      cancelled = true
-      objectUrls.forEach((url) => URL.revokeObjectURL(url))
-    }
-  }, [postDrawer?.id, postDrawer?.media_assets, pendingMedia])
 
   // 发布效果预览使用真实图片素材（已保存 + 待上传），无素材时回退到图卡
   const previewImages = useMemo(() => {
@@ -502,14 +494,46 @@ const SocialHub: React.FC = () => {
 
   // ==================== 帖子操作 ====================
 
-  // 复制发布文案：标题 + 空行 + 正文 + 空行 + 话题标签，直接可粘进小红书输入框
+  // 复制发布文案：标题 + 空行 + 发布文案（AI 总结，留空回退正文全文）+ 空行 + 话题标签，直接可粘进小红书输入框
   const copyPublishCaption = () => {
     if (!postDrawer) return
-    const text = `${postDrawer.title || ''}\n\n${postDrawer.body || ''}${(postDrawer.tags || []).length ? `\n\n${(postDrawer.tags || []).map((t) => `#${t}`).join(' ')}` : ''}`
+    const main = postDrawer.caption || postDrawer.body || ''
+    const text = `${postDrawer.title || ''}\n\n${main}${(postDrawer.tags || []).length ? `\n\n${(postDrawer.tags || []).map((t) => `#${t}`).join(' ')}` : ''}`
     navigator.clipboard
       .writeText(text)
-      .then(() => message.success('已复制标题+正文+标签'))
+      .then(() => message.success(postDrawer.caption ? '已复制标题+发布文案+标签' : '尚未生成发布文案，已复制正文全文（建议先「AI 总结」）'))
       .catch(() => message.error('复制失败'))
+  }
+
+  // AI 把正文浓缩成「发布文案」：图卡承载细节，笔记正文只放钩子 + 要点 + 互动引导
+  const summarizeCaption = async () => {
+    if (!postDrawer || summarizing) return
+    if (!(postDrawer.body || '').trim()) {
+      message.info('先写正文，再生成发布文案')
+      return
+    }
+    setSummarizing(true)
+    try {
+      const res = await api<{ data: { caption: string }; meta: { llm_used: boolean } }>(
+        '/api/social/posts/summarize',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            persona_id: postDrawer.persona_id,
+            title: postDrawer.title || '',
+            body: postDrawer.body || '',
+            tags: postDrawer.tags || [],
+          }),
+          timeoutMs: 120000,
+        },
+      )
+      setPostDrawer({ ...postDrawer, caption: res.data.caption })
+      message.success(res.meta.llm_used ? '发布文案已生成，可直接修改' : 'LLM 未配置，已按模板生成摘要（可编辑）')
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSummarizing(false)
+    }
   }
 
   // 上传前给图片烘焙平铺斜纹水印（与图卡水印同风格：-20°、交错平铺、低透明度）
@@ -569,12 +593,30 @@ const SocialHub: React.FC = () => {
     const formData = new FormData()
     formData.append('file', file)
     const token = readAuthToken()
-    const response = await fetch('/api/social/media', {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: formData,
-    })
-    const data = await response.json()
+    // 上传走超时 fetch；瞬时网络故障（非超时）自动重试一次，超时不重试避免重复上传
+    let response: Response
+    try {
+      response = await fetchWithTimeout('/api/social/media', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
+      })
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw new Error(`上传“${rawFile.name}”超时，请检查网络后重试`)
+      response = await fetchWithTimeout('/api/social/media', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
+      }).catch((e2: Error) => {
+        throw new Error(`上传“${rawFile.name}”失败：${e2.name === 'AbortError' ? '超时，请检查网络后重试' : e2.message}`)
+      })
+    }
+    let data: { data?: MediaAsset; detail?: string }
+    try {
+      data = await response.json()
+    } catch {
+      throw new Error(`上传“${rawFile.name}”响应异常（网络中断），请重试`)
+    }
     if (!response.ok) {
       if (response.status === 401) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
       throw new Error(`上传“${rawFile.name}”失败：${data.detail || `媒体上传失败 ${response.status}`}`)
@@ -600,6 +642,7 @@ const SocialHub: React.FC = () => {
         title: postDrawer.title || '',
         note_type: postDrawer.note_type || 'image_text',
         body: postDrawer.body || '',
+        caption: postDrawer.caption || null,
         tags: postDrawer.tags || [],
         media_assets: [...(postDrawer.media_assets || []), ...uploaded],
         card_config: { ...config, order: config.order.map((key) => pendingKeyMap.get(key) || key) },
@@ -779,7 +822,7 @@ const SocialHub: React.FC = () => {
     try {
       const res = await api<{ data: Post; meta: { llm_used: boolean } }>(
         '/api/social/posts/generate',
-        { method: 'POST', body: JSON.stringify(values) },
+        { method: 'POST', body: JSON.stringify(values), timeoutMs: 120000 },
       )
       message.success(
         res.meta.llm_used ? 'AI 草稿已生成' : 'LLM 未配置，已生成模板草稿（可编辑）',
@@ -807,6 +850,7 @@ const SocialHub: React.FC = () => {
       title: '',
       note_type: 'image_text' as NoteType,
       body: '',
+      caption: '',
       tags: [],
       media_assets: [],
       card_config: { ...DEFAULT_CARD_CONFIG },
@@ -827,9 +871,10 @@ const SocialHub: React.FC = () => {
 
   const copyPost = (post: Post) => {
     const tagsText = post.tags.length > 0 ? `\n\n${post.tags.map((t) => `#${t}`).join(' ')}` : ''
+    const main = post.caption || post.body
     navigator.clipboard
-      .writeText(`${post.title}\n\n${post.body}${tagsText}`)
-      .then(() => message.success('已复制，可直接粘贴到小红书'))
+      .writeText(`${post.title}\n\n${main}${tagsText}`)
+      .then(() => message.success(post.caption ? '已复制，可直接粘贴到小红书' : '已复制正文全文（可在编辑器用「AI 总结」生成发布文案）'))
       .catch(() => message.error('复制失败'))
   }
 
@@ -868,8 +913,42 @@ const SocialHub: React.FC = () => {
       message.success('已回填')
       setRecordModal(null)
       loadAll()
+      refreshPostRecords()
     } catch (e) {
       message.error((e as Error).message)
+    }
+  }
+
+  // 编辑器内登记发布信息：有待发布记录就回填到该记录，否则新建发布记录；
+  // 填了链接即自动把帖子状态更新为已发布（后端联动）
+  const savePublishInfo = async () => {
+    if (!postDrawer?.id || publishSaving) return
+    const url = publishUrl.trim()
+    const notes = publishNotes.trim() || null
+    setPublishSaving(true)
+    try {
+      const pending = postRecords.find((record) => record.status !== 'published')
+      if (pending) {
+        await api(`/api/social/publish-records/${pending.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ platform_url: url || null, notes }),
+        })
+      } else {
+        await api(`/api/social/posts/${postDrawer.id}/publish`, {
+          method: 'POST',
+          body: JSON.stringify({ platform_url: url || null, notes }),
+        })
+      }
+      message.success(url ? '已登记发布，状态已更新为已发布' : '已创建发布待办，发布后粘贴链接再登记')
+      setPublishUrl('')
+      setPublishNotes('')
+      if (url) setPostDrawer((prev) => (prev ? { ...prev, status: 'published' } : prev))
+      await refreshPostRecords()
+      loadAll()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setPublishSaving(false)
     }
   }
 
@@ -1476,6 +1555,75 @@ const SocialHub: React.FC = () => {
   const editingAccount = accounts.find((account) => account.id === editingPersona?.account_id)
   const editingPlatform = platforms.find((platform) => platform.id === editingAccount?.platform_id)
   const isXhsNote = editingPlatform?.code === 'xhs'
+
+  // 媒体预览加载：已保存素材从服务器取（已烘焙水印）；待上传文件用本地原文件，
+  // 但满足水印条件时先烘焙再预览——预览与保存后的产物一致，
+  // 避免「刚上传看预览没水印、导出却有」的困惑
+  useEffect(() => {
+    let cancelled = false
+    const objectUrls: string[] = []
+    const loadPreviews = async () => {
+      const urls: Record<string, string> = {}
+      for (const [index, file] of pendingMedia.entries()) {
+        const key = `pending-${index}-${file.name}-${file.lastModified}`
+        const watermarkText = editingPersona?.name || ''
+        let previewSource: Blob | File = file
+        if (
+          isXhsNote &&
+          editorCardConfig.with_watermark &&
+          watermarkText &&
+          file.type.startsWith('image/') &&
+          file.type !== 'image/gif'
+        ) {
+          previewSource = await applyImageWatermark(file, watermarkText)
+        }
+        const url = URL.createObjectURL(previewSource)
+        objectUrls.push(url)
+        urls[key] = url
+      }
+      for (const asset of postDrawer?.media_assets || []) {
+        try {
+          const response = await fetch(`/api/social/media/${asset.id}`, {
+            headers: { Authorization: `Bearer ${readAuthToken()}` },
+          })
+          if (response.status === 401) {
+            window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
+            continue
+          }
+          if (!response.ok) continue
+          const url = URL.createObjectURL(await response.blob())
+          objectUrls.push(url)
+          urls[asset.id] = url
+        } catch {
+          continue
+        }
+      }
+      if (!cancelled) setMediaPreviewUrls(urls)
+    }
+    loadPreviews()
+    return () => {
+      cancelled = true
+      objectUrls.forEach((url) => URL.revokeObjectURL(url))
+    }
+  }, [postDrawer?.id, postDrawer?.media_assets, pendingMedia, isXhsNote, editorCardConfig.with_watermark, editingPersona?.name])
+
+  // 编辑器内的发布记录：按当前帖子拉取，登记/回填后手动刷新
+  const refreshPostRecords = useCallback(async () => {
+    if (!postDrawer?.id) {
+      setPostRecords([])
+      return
+    }
+    try {
+      const res = await api<{ data: PublishRecord[] }>(`/api/social/publish-records?post_id=${postDrawer.id}`)
+      setPostRecords(res.data)
+    } catch {
+      // 预览性质的数据，加载失败不打断编辑
+    }
+  }, [postDrawer?.id])
+  useEffect(() => {
+    refreshPostRecords()
+  }, [refreshPostRecords])
+
   const liveTabooHits = editingPersona?.taboo_words.filter((word) =>
     `${postDrawer?.title || ''} ${postDrawer?.body || ''}`.toLowerCase().includes(word.toLowerCase()),
   ) ?? []
@@ -2154,7 +2302,7 @@ const SocialHub: React.FC = () => {
 
       {/* 统一笔记编辑器：左侧内容表单，右侧按手机/电脑视图预览图文排布 */}
       <Drawer
-        title={<div className="editor-drawer-title"><span className="studio-eyebrow">{isXhsNote ? 'XIAOHONGSHU NOTE STUDIO' : 'SOCIAL CONTENT STUDIO'}</span><strong>{postDrawer?.id ? `编辑${isXhsNote ? '笔记' : '帖子'} v${postDrawer.version}` : `新建${isXhsNote ? '笔记' : '帖子'}`}</strong><small>{editingPersona?.name || '选择内容人设'} · 左侧写内容，右侧看效果</small></div>}
+        title={<div className="editor-drawer-title"><strong>{postDrawer?.id ? `编辑${isXhsNote ? '笔记' : '帖子'} v${postDrawer.version}` : `新建${isXhsNote ? '笔记' : '帖子'}`}</strong>{postDrawer && postDrawer.id && <Tag color={STATUS_TAG[postDrawer.status || 'draft']?.color ?? 'default'}>{STATUS_TAG[postDrawer.status || 'draft']?.label ?? postDrawer.status}</Tag>}<small>{editingPersona?.name}</small></div>}
         open={postDrawer !== null}
         onClose={requestCloseEditor}
         width={1360}
@@ -2180,6 +2328,7 @@ const SocialHub: React.FC = () => {
             </div>
 
             {liveTabooHits.length > 0 && <Alert type="error" showIcon message={<span>检测到可能的红线词（点击词可直接定位）：{renderTabooHits()}</span>} description="调整内容后再保存；发布前服务端仍会执行最终校验。" />}
+            {postDrawer.status === 'published' && <Alert type="info" showIcon message="该笔记已发布：此处编辑只更新本地存档，不会改动平台上已发布的内容；如需修改或删除请前往平台操作。" />}
 
             <div className="editor-layout">
               <section className="editor-fields">
@@ -2192,12 +2341,22 @@ const SocialHub: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="editor-field"><label>{postDrawer.note_type === 'video' ? '视频描述' : postDrawer.note_type === 'long_text' ? '长文正文' : '正文'} <span>{(postDrawer.body || '').length} 字</span><Tooltip title="复制发布文案（标题+正文+标签）"><Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制发布文案" onClick={copyPublishCaption} /></Tooltip></label>
+                <div className="editor-field"><label>{postDrawer.note_type === 'video' ? '视频描述' : postDrawer.note_type === 'long_text' ? '长文正文' : '正文'} <span>{(postDrawer.body || '').length} 字</span></label>
                   <div className="editor-highlightwrap">
                     <div className={`editor-highlight-backdrop editor-highlight-backdrop--body${postDrawer.note_type === 'long_text' ? ' editor-highlight-backdrop--long' : ''}`} ref={(el) => { bodyBackdropRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} aria-hidden="true">{renderHighlightedText(postDrawer.body || '')}</div>
                     <TextArea ref={(el) => { bodyTextareaRef.current = el; requestAnimationFrame(() => syncBackdrops()) }} className={`editor-body-input ${postDrawer.note_type === 'long_text' ? 'editor-body-input--long' : ''}`} placeholder={postDrawer.note_type === 'video' ? '补充视频说明、拍摄背景或内容摘要' : '写下你的内容。空行可以分段，让阅读更轻松。'} value={postDrawer.body} onChange={(event) => setPostDrawer({ ...postDrawer, body: event.target.value })} onScroll={syncBackdrops} rows={postDrawer.note_type === 'long_text' ? 28 : postDrawer.note_type === 'video' ? 8 : 14} />
                   </div>
                   {postDrawer.note_type === 'long_text' && <small className="editor-long-note">长文内容按纯文本保存；当前不提供富文本排版和博客发布功能。</small>}
+                </div>
+                <div className="editor-field"><label>发布文案 <span>粘贴到平台笔记正文；图卡承载细节，这里放钩子和总结</span><Tooltip title="AI 把正文浓缩成发布文案（可再手动修改）"><Button type="text" size="small" icon={<RocketOutlined />} loading={summarizing} onClick={summarizeCaption}>{postDrawer.caption ? '重新总结' : 'AI 总结'}</Button></Tooltip><Tooltip title="复制发布文案（标题+发布文案+标签）"><Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制发布文案" onClick={copyPublishCaption} /></Tooltip></label>
+                  <TextArea
+                    placeholder="点上方「AI 总结」自动生成：开头一句钩子，中间 2-4 条要点，结尾引导互动；也可以直接手写，生成后可自由修改"
+                    value={postDrawer.caption || ''}
+                    onChange={(event) => setPostDrawer({ ...postDrawer, caption: event.target.value })}
+                    rows={5}
+                    maxLength={1000}
+                  />
+                  <small className="editor-long-note">{(postDrawer.caption || '').length} / 1000 字{postDrawer.caption ? '' : ' · 留空时「复制发布文案」会回退为正文全文'}</small>
                 </div>
                 <div className="editor-field"><label>话题标签</label><Select mode="tags" tokenSeparators={[',', '，', ' ', '\n', '#']} placeholder="回车添加；粘贴多个标签可用空格 / 逗号 / # 分隔" value={postDrawer.tags || []} onChange={(tags) => setPostDrawer({ ...postDrawer, tags: [...new Set(tags.map((tag) => tag.trim().replace(/^#+/, '')).filter(Boolean))] })} open={false} suffixIcon={null} /></div>
 
@@ -2237,12 +2396,37 @@ const SocialHub: React.FC = () => {
                 {isXhsNote && (postDrawer.note_type || 'image_text') === 'image_text' && <>
                   <div className="editor-field"><label>封面主标题 <span>印在封面图卡上的钩子，留空则用笔记标题</span></label><Input placeholder="留空则用笔记标题" maxLength={40} value={editorCardConfig.cover_title} onChange={(e) => updateCardConfig({ cover_title: e.target.value })} /></div>
                   <div className="editor-field"><label>封面副标题 <span>印在封面图卡上，可留空</span></label><Input placeholder="一句话钩子" maxLength={40} value={editorCardConfig.cover_sub} onChange={(e) => updateCardConfig({ cover_sub: e.target.value })} /></div>
-                  <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
+                  <div className="editor-field"><label>图卡主题</label><div className="card-studio__themes">{THEMES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.theme ? 'primary' : 'default'} title={`纸张版式推荐搭配：${FONTS.find((f) => f.id === t.fontHint)?.name ?? ''}`} onClick={() => updateCardConfig({ theme: t.id })}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: t.accent, marginRight: 6 }} />{t.name}</Button>)}</div></div>
                   <div className="editor-field"><label>版式 <span>便签/备忘自带纸张底纹，正文容量略小</span></label><div className="card-studio__themes">{TEMPLATES.map((t) => <Button key={t.id} size="small" type={t.id === editorCardConfig.template ? 'primary' : 'default'} title={t.hint} onClick={() => updateCardConfig({ template: t.id })}>{t.name}</Button>)}</div></div>
-                  <div className="editor-field"><label>字体 <span>手写体均为开源可商用字体</span></label><div className="card-studio__themes">{FONTS.map((f) => <Button key={f.id} size="small" type={f.id === editorCardConfig.font ? 'primary' : 'default'} onClick={() => updateCardConfig({ font: f.id })}>{f.name}</Button>)}</div></div>
+                  <div className="editor-field"><label>字号 <span>正文与封面主标同比例缩放，每张卡容量自动重算</span></label><div className="card-studio__themes">{FONT_SCALES.map((s) => <Button key={s.id} size="small" type={s.id === editorCardConfig.font_scale ? 'primary' : 'default'} onClick={() => updateCardConfig({ font_scale: s.id })}>{s.name}</Button>)}</div></div>
+                  <div className="editor-field"><label>字体 <span>手写体均为开源可商用字体；带「推荐」的是当前主题最搭的一款</span></label><div className="card-studio__themes">{FONTS.map((f) => <Button key={f.id} size="small" type={f.id === editorCardConfig.font ? 'primary' : 'default'} title={f.id === THEMES.find((t) => t.id === editorCardConfig.theme)?.fontHint ? '当前主题推荐搭配' : undefined} onClick={() => updateCardConfig({ font: f.id })}>{f.name}{f.id === THEMES.find((t) => t.id === editorCardConfig.theme)?.fontHint ? ' · 推荐' : ''}</Button>)}</div></div>
                   <div className="editor-field"><label>署名 <span>图卡页脚</span></label><Input maxLength={120} value={editorCardConfig.brand} onChange={(e) => updateCardConfig({ brand: e.target.value })} /></div>
                   <div className="editor-field"><label>附加图卡</label><div className="card-studio__toggles"><span>免责卡 <Switch size="small" checked={editorCardConfig.with_disclaimer} onChange={(v) => updateCardConfig({ with_disclaimer: v })} /></span><span>标签卡 <Switch size="small" checked={editorCardConfig.with_tags_card} onChange={(v) => updateCardConfig({ with_tags_card: v })} /></span><span>水印 <Switch size="small" checked={editorCardConfig.with_watermark} onChange={(v) => updateCardConfig({ with_watermark: v })} /></span></div></div>
                 </>}
+                <div className="editor-field editor-publish-field">
+                  <label>发布信息 <span>人工发布到平台后，回填链接即自动更新状态为已发布</span></label>
+                  {!postDrawer.id ? (
+                    <small className="editor-long-note">先保存草稿，才能登记发布信息</small>
+                  ) : (
+                    <>
+                      {postRecords.map((record) => (
+                        <div className="editor-publish-record" key={record.id}>
+                          <Tag color={record.status === 'published' ? 'green' : 'blue'}>{record.status === 'published' ? '已发布' : '待发布'}</Tag>
+                          <span className="editor-publish-record__meta">{platformName(record.platform_id)} · {record.published_at ? dayjs(record.published_at).format('M月D日 HH:mm') : '链接待回填'}</span>
+                          {record.platform_url && <a href={record.platform_url} target="_blank" rel="noreferrer">查看</a>}
+                          {record.status !== 'published' && <Button size="small" type="link" onClick={() => setRecordModal({ ...record })}>回填</Button>}
+                        </div>
+                      ))}
+                      {postRecords.length === 0 && <small className="editor-long-note">尚未登记发布记录</small>}
+                      <Input placeholder="平台帖子链接（发布后粘贴；留空则只创建发布待办）" value={publishUrl} onChange={(e) => setPublishUrl(e.target.value)} />
+                      <Input placeholder="备注（可选，如首日数据表现）" value={publishNotes} onChange={(e) => setPublishNotes(e.target.value)} />
+                      <div className="editor-publish-actions">
+                        <Button size="small" type="primary" ghost loading={publishSaving} onClick={savePublishInfo}>登记发布信息</Button>
+                        {postRecords.some((record) => record.status !== 'published') && <small className="editor-long-note">有待发布记录，登记会回填到该记录</small>}
+                      </div>
+                    </>
+                  )}
+                </div>
                 <div className="editor-review"><strong>发布前快速检查</strong><div><CheckCircleOutlined /> 标题清晰易读</div><div className={liveTabooHits.length ? 'is-warning' : ''}>{liveTabooHits.length ? <WarningOutlined /> : <CheckCircleOutlined />} {liveTabooHits.length ? <>检查红线词（点击定位）：{renderTabooHits()}</> : '未命中当前人设红线词'}</div><div>{postDrawer.note_type === 'video' ? <VideoCameraOutlined /> : <PictureOutlined />} {postDrawer.note_type === 'video' ? '视频素材已就绪' : postDrawer.note_type === 'long_text' ? '长文以纯文本保存' : '图卡与排版顺序见右侧「排版顺序与导出」'}</div></div>
               </section>
               <aside className="editor-preview-column">
@@ -2252,7 +2436,7 @@ const SocialHub: React.FC = () => {
                     ref={cardStudioRef}
                     key={`${postDrawer.id || 'new'}-${postDrawer.persona_id}`}
                     personas={personas}
-                    value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, post_id: postDrawer.id ?? null, title: postDrawer.title || '', body: postDrawer.body || '', tags: postDrawer.tags || [], pillar: postDrawer.pillar || null, pillar_seq: postDrawer.pillar_seq ?? null }}
+                    value={{ persona_id: postDrawer.persona_id || defaultPersona?.id || 0, post_id: postDrawer.id ?? null, title: postDrawer.title || '', body: postDrawer.body || '', caption: postDrawer.caption || null, tags: postDrawer.tags || [], pillar: postDrawer.pillar || null, pillar_seq: postDrawer.pillar_seq ?? null }}
                     images={previewImages}
                     config={editorCardConfig}
                     onConfigChange={updateCardConfig}
@@ -2262,7 +2446,7 @@ const SocialHub: React.FC = () => {
                     <div className="editor-phone__top"><span className="editor-phone__avatar">{editingPersona?.name?.slice(0, 1) || 'S'}</span><strong>{editingPersona?.name || '你的账号'}</strong><span>关注</span></div>
                     {isXhsNote && postDrawer.note_type === 'video' && (postDrawer.media_assets || []).filter((asset) => asset.media_type === 'video').map((asset) => mediaPreviewUrls[asset.id] ? <video key={asset.id} className="editor-phone__video" src={mediaPreviewUrls[asset.id]} controls /> : null)}
                     {isXhsNote && pendingMedia.filter(isVideoFile).map((file, index) => { const key = `pending-${index}-${file.name}-${file.lastModified}`; return mediaPreviewUrls[key] ? <video key={key} className="editor-phone__video" src={mediaPreviewUrls[key]} controls /> : null })}
-                    <div className="editor-phone__content"><h3>{postDrawer.title || '内容标题预览'}</h3><p className={postDrawer.note_type === 'long_text' ? 'editor-phone__long-copy' : ''}>{postDrawer.body || (postDrawer.note_type === 'video' ? '添加视频说明，预览将显示在这里。' : '写下正文后，你的内容预览会显示在这里。')}</p>{(postDrawer.tags || []).length > 0 && <div className="editor-phone__tags">{postDrawer.tags?.map((tag) => <span key={tag}>#{tag}</span>)}</div>}</div>
+                    <div className="editor-phone__content"><h3>{postDrawer.title || '内容标题预览'}</h3><p className={postDrawer.note_type === 'long_text' ? 'editor-phone__long-copy' : ''}>{postDrawer.note_type === 'long_text' ? (postDrawer.body || '写下正文后，你的内容预览会显示在这里。') : ((postDrawer.caption || postDrawer.body) || (postDrawer.note_type === 'video' ? '添加视频说明，预览将显示在这里。' : '写下正文后，你的内容预览会显示在这里。'))}</p>{(postDrawer.tags || []).length > 0 && <div className="editor-phone__tags">{postDrawer.tags?.map((tag) => <span key={tag}>#{tag}</span>)}</div>}</div>
                     <div className="editor-phone__footer"><span>♡　评论　↗</span><small>{isXhsNote ? '最终发布请在小红书内完成' : '发布效果请以平台实际展示为准'}</small></div>
                   </div>
                 )}

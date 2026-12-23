@@ -20,7 +20,7 @@ import re
 import secrets
 import uuid
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -125,6 +125,7 @@ def _serialize_media_assets(note_type: str, assets: List['MediaAssetIn']) -> str
 _CARD_THEMES = {'paper', 'midnight', 'ledger', 'ink'}
 _CARD_TEMPLATES = {'basic', 'sticky', 'memo'}
 _CARD_FONTS = {'system', 'yozai', 'xiaolai', 'wenkai', 'longcang'}
+_CARD_FONT_SCALES = {'sm', 'md', 'lg'}
 
 
 def _serialize_card_config(config: Optional[dict]) -> Optional[str]:
@@ -140,6 +141,7 @@ def _serialize_card_config(config: Optional[dict]) -> Optional[str]:
         'theme': config.get('theme') if config.get('theme') in _CARD_THEMES else 'midnight',
         'template': config.get('template') if config.get('template') in _CARD_TEMPLATES else 'basic',
         'font': config.get('font') if config.get('font') in _CARD_FONTS else 'system',
+        'font_scale': config.get('font_scale') if config.get('font_scale') in _CARD_FONT_SCALES else 'md',
         'cover_title': str(config.get('cover_title') or '')[:40],
         'cover_sub': str(config.get('cover_sub') or '')[:40],
         'brand': str(config.get('brand') or '')[:120],
@@ -266,6 +268,7 @@ class PostIn(BaseModel):
     title: str = ''
     note_type: Literal['video', 'image_text', 'long_text'] = 'image_text'
     body: str = ''
+    caption: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
     media_assets: List[MediaAssetIn] = Field(default_factory=list)
     card_config: Optional[dict] = None
@@ -280,6 +283,13 @@ class GenerateIn(BaseModel):
     topic: str = Field(..., description='选题')
     pillar: Optional[str] = None
     plan_item_id: Optional[int] = None
+
+
+class SummarizeIn(BaseModel):
+    persona_id: int
+    title: str = ''
+    body: str = ''
+    tags: List[str] = Field(default_factory=list)
 
 
 class PublishIn(BaseModel):
@@ -591,10 +601,17 @@ async def delete_media(media_id: str, db: Session = Depends(get_db)):
 
 
 # ----------------------------------------------------------------------
-# 一键发布包：按 分类/编号_时间戳 归档散装素材 + 同名 zip
+# 一键发布包：按 分类/编号/时间戳 归档散装素材 + 同名 zip
+# 同一篇文章（编号固定）的所有导出版本都落在同一个编号文件夹下，
+# 每次导出是里面的一个时间戳版本子目录，多版本不分散。
 # ----------------------------------------------------------------------
 
 PUBLISH_DIR = MEDIA_DIR.parent / 'publish'
+
+# 容器时区是 UTC，datetime.now() 会慢 8 小时；用户可见的时间戳统一取北京墙钟。
+# 库里 DateTime 列都是 naive，这里返回 naive 的北京时间保持一致。
+def _now_cn() -> datetime:
+    return datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
 
 
 def _safe_path_segment(name: str) -> str:
@@ -627,7 +644,7 @@ async def create_publish_bundle(
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
-    """接收按发布顺序命名好的素材，归档到 publish/账号/分类/编号_时间戳/ 并生成同名 zip。"""
+    """接收按发布顺序命名好的素材，归档到 publish/账号/分类/编号/时间戳/ 并生成同名 zip。"""
     post = db.query(SocialPost).get(post_id)
     if not post:
         raise HTTPException(404, '帖子不存在')
@@ -635,8 +652,17 @@ async def create_publish_bundle(
     account_seg = _safe_path_segment(persona.name if persona else '未命名账号')
     category = _safe_path_segment(post.pillar or '未分类')
     seq = f'{post.pillar_seq:02d}' if post.pillar_seq else f'id{post.id}'
-    folder = PUBLISH_DIR / account_seg / category / f'{seq}_{datetime.now().strftime("%Y%m%d-%H%M")}'
-    folder.mkdir(parents=True, exist_ok=True)
+    # 版本子目录：同一编号固定复用；同分钟内重复导出加 -2/-3 后缀避免互相覆盖
+    # 时间戳显式用北京时间（UTC+8）：容器时区是 UTC，datetime.now() 会慢 8 小时
+    folder = PUBLISH_DIR / account_seg / category / seq
+    stamp = _now_cn().strftime('%Y%m%d-%H%M')
+    version_dir = folder / stamp
+    suffix = 2
+    while version_dir.exists():
+        version_dir = folder / f'{stamp}-{suffix}'
+        suffix += 1
+    version_dir.mkdir(parents=True)
+    folder = version_dir
     saved: List[str] = []
     try:
         for upload in files:
@@ -653,10 +679,10 @@ async def create_publish_bundle(
             await upload.close()
     if not saved:
         raise HTTPException(400, '发布包内容为空')
-    zip_name = f'{account_seg}-{category}-{folder.name}.zip'
+    zip_name = f'{account_seg}-{category}-{seq}-{folder.name}.zip'
     with zipfile.ZipFile(folder / zip_name, 'w', zipfile.ZIP_STORED) as bundle:
         for name in saved:
-            bundle.write(folder / name, arcname=f'{account_seg}/{category}/{folder.name}/{name}')
+            bundle.write(folder / name, arcname=f'{account_seg}/{category}/{seq}/{folder.name}/{name}')
     rel_dir = folder.relative_to(PUBLISH_DIR).as_posix()
     logger.info('publish bundle created: %s (%d files + zip)', folder, len(saved))
     return {'success': True, 'data': {'category': category, 'dir': rel_dir, 'files': saved + [zip_name]}}
@@ -721,7 +747,7 @@ async def create_post(payload: PostIn, db: Session = Depends(get_db)):
     data['card_config'] = _serialize_card_config(payload.card_config)
     post = SocialPost(**data)
     post.taboo_hits = json.dumps(
-        _check_taboo(persona, post.title, post.body), ensure_ascii=False,
+        _check_taboo(persona, post.title, f"{post.body}\n{post.caption or ''}"), ensure_ascii=False,
     )
     _assign_pillar_seq(db, post, pillar_changed=True)
     db.add(post)
@@ -756,7 +782,7 @@ async def update_post(post_id: int, payload: PostIn, db: Session = Depends(get_d
     _assign_pillar_seq(db, post, pillar_changed=pillar_changed)
     post.version = (post.version or 1) + 1
     post.taboo_hits = json.dumps(
-        _check_taboo(persona, post.title, post.body), ensure_ascii=False,
+        _check_taboo(persona, post.title, f"{post.body}\n{post.caption or ''}"), ensure_ascii=False,
     )
     db.commit()
     new_media_ids = {asset.id for asset in payload.media_assets}
@@ -786,7 +812,7 @@ async def check_taboo(payload: PostIn, db: Session = Depends(get_db)):
     persona = db.query(SocialPersona).get(payload.persona_id)
     if not persona:
         raise HTTPException(404, '人设不存在')
-    hits = _check_taboo(persona, payload.title, payload.body)
+    hits = _check_taboo(persona, payload.title, f"{payload.body}\n{payload.caption or ''}")
     return {'success': True, 'data': {'hits': hits, 'passed': len(hits) == 0}}
 
 
@@ -938,6 +964,69 @@ async def generate_post(payload: GenerateIn, db: Session = Depends(get_db)):
     }
 
 
+def _template_caption(body: str) -> str:
+    """无 LLM 时的发布文案兜底：首段起头 + 各段首句，确定性生成"""
+    paragraphs = [p.strip() for p in re.split(r'\n\s*\n', body) if p.strip()]
+    if not paragraphs:
+        return ''
+    lines = [paragraphs[0].replace('\n', ' ')[:100]]
+    for paragraph in paragraphs[1:4]:
+        sentence = re.split(r'[。！？.!?]', paragraph.replace('\n', ' '))[0].strip()
+        if sentence:
+            lines.append(f'· {sentence[:48]}')
+    return '\n'.join(lines)[:980]
+
+
+@router.post("/posts/summarize", dependencies=[Depends(require_admin)])
+async def summarize_post(payload: SummarizeIn, db: Session = Depends(get_db)):
+    """把正文浓缩成「发布文案」：粘贴到平台笔记正文输入框的总结版。
+
+    图卡已承载正文细节，发布文案只放钩子 + 要点 + 互动引导，不逐字重复图卡内容。
+    LLM 未配置时回退确定性模板摘要。
+    """
+    if not payload.body.strip():
+        raise HTTPException(400, '正文为空，先写正文再生成发布文案')
+    persona = db.query(SocialPersona).get(payload.persona_id)
+    if not persona:
+        raise HTTPException(404, '人设不存在')
+
+    lang_name = '简体中文' if persona.language == 'zh' else 'English'
+    limit = '180 字以内' if persona.language == 'zh' else '180 characters or fewer'
+    system = (
+        f'You are ghostwriting for a social media persona.\n'
+        f'Persona: {persona.name}\n'
+        f'Positioning: {persona.positioning or ""}\n'
+        f'Language: {lang_name}\n'
+        f'Tone: {persona.tone_prompt or ""}\n'
+        f'Hard rules: never promise returns, never recommend specific trades, '
+        f'avoid these words: {persona.taboo_words or "[]"}\n'
+        f'Task: write the post CAPTION — the text pasted into the platform note body.\n'
+        f'The full details are already rendered as carousel images; the caption must '
+        f'COMPLEMENT them, not repeat them verbatim.\n'
+        f'Requirements:\n'
+        f'- First line: a hook or one-sentence takeaway that makes people open the images\n'
+        f'- Then 2-4 short lines summarizing the key points, phrased newly (not copied sentences)\n'
+        f'- Last line: one light engagement nudge (a question or follow invite)\n'
+        f'- {limit}; no hashtags (tags are filled separately); no disclaimer; at most 2 emoji\n'
+        f'- Output ONLY the caption text, no title, no explanations'
+    )
+    user = (
+        f'Title: {payload.title or "(none)"}\n'
+        f'Tags: {" ".join("#" + t for t in payload.tags[:6]) or "(none)"}\n'
+        f'Body:\n{payload.body}'
+    )
+    llm_text = await _call_llm([
+        {'role': 'system', 'content': system},
+        {'role': 'user', 'content': user},
+    ])
+    caption = (llm_text or _template_caption(payload.body)).strip()[:980]
+    return {
+        'success': True,
+        'data': {'caption': caption},
+        'meta': {'llm_used': llm_text is not None},
+    }
+
+
 # ----------------------------------------------------------------------
 # 发布闭环（小红书人工模式）
 # ----------------------------------------------------------------------
@@ -980,7 +1069,7 @@ async def publish_post(post_id: int, payload: PublishIn, db: Session = Depends(g
         mode=platform.publish_mode,
         status='published' if payload.platform_url else 'pending',
         platform_url=payload.platform_url,
-        published_at=datetime.now() if payload.platform_url else None,
+        published_at=_now_cn() if payload.platform_url else None,
         notes=payload.notes,
     )
     db.add(record)
@@ -1014,7 +1103,7 @@ async def update_publish_record(
     if payload.platform_url is not None:
         record.platform_url = payload.platform_url
         record.status = 'published'
-        record.published_at = datetime.now()
+        record.published_at = _now_cn()
         post = db.query(SocialPost).get(record.post_id)
         if post:
             post.status = SocialPost.STATUS_PUBLISHED

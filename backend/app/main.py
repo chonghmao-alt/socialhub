@@ -10,8 +10,10 @@ import logging
 import mimetypes
 import os
 import pathlib
+import re
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from sqlalchemy import inspect, text
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -47,6 +49,24 @@ mimetypes.add_type('font/woff', '.woff')
 # 前端静态托管（/social/* → frontend/dist，SPA 单页无路由，html=True 即可）
 # 容器内路径 /srv/frontend/dist；本地开发 backend/../frontend/dist 同样成立
 _DIST = pathlib.Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
+
+
+@app.get('/social/fonts/{name}')
+def social_font(name: str):
+    """字体文件：一年期 immutable 强缓存。
+
+    字体（1.5-3MB）没有强缓存时浏览器只能按启发式缓存回源校验，每次刷新都要重新等待。
+    因此这里显式下发 immutable；字体内容更新时必须递增前端 FONT_ASSET_VERSION 换 URL 失效旧缓存。
+    路由必须注册在 /social 的 StaticFiles mount 之前才能优先命中。
+    """
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*\.(woff2|woff|txt)', name):
+        raise HTTPException(404, 'not found')
+    path = _DIST / 'fonts' / name
+    if not path.is_file():
+        raise HTTPException(404, 'not found')
+    return FileResponse(path, headers={'Cache-Control': 'public, max-age=31536000, immutable'})
+
+
 if _DIST.is_dir():
     app.mount('/social', StaticFiles(directory=str(_DIST), html=True), name='frontend')
 
@@ -72,6 +92,10 @@ def on_startup() -> None:
         if 'pillar_seq' not in columns:
             connection.execute(text(
                 'ALTER TABLE social_posts ADD COLUMN pillar_seq INTEGER'
+            ))
+        if 'caption' not in columns:
+            connection.execute(text(
+                'ALTER TABLE social_posts ADD COLUMN caption TEXT'
             ))
             # 存量回填：已有分类的帖子按 (账号, 分类) 分组、id 顺序编号
             connection.execute(text(

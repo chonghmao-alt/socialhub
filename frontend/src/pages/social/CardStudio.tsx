@@ -20,6 +20,7 @@ export interface CardConfig {
   theme: string
   template: string
   font: string
+  font_scale: string
   cover_title: string
   cover_sub: string
   brand: string
@@ -34,6 +35,7 @@ export const DEFAULT_CARD_CONFIG: CardConfig = {
   theme: 'paper',
   template: 'basic',
   font: 'system',
+  font_scale: 'md',
   cover_title: '',
   cover_sub: '',
   brand: 'Founder of OptionsOnSpot',
@@ -48,9 +50,10 @@ export const normalizeCardConfig = (raw: unknown): CardConfig => {
   return {
     generate_cards: config.generate_cards !== false,
     theme: typeof config.theme === 'string' ? config.theme : DEFAULT_CARD_CONFIG.theme,
-    // 版式与字体：非法值一律回退默认，避免旧草稿把渲染带进未知分支
+    // 版式、字体、字号：非法值一律回退默认，避免旧草稿把渲染带进未知分支
     template: TEMPLATES.some((t) => t.id === config.template) ? (config.template as string) : DEFAULT_CARD_CONFIG.template,
     font: FONTS.some((f) => f.id === config.font) ? (config.font as string) : DEFAULT_CARD_CONFIG.font,
+    font_scale: FONT_SCALES.some((s) => s.id === config.font_scale) ? (config.font_scale as string) : DEFAULT_CARD_CONFIG.font_scale,
     // 封面主标：留空则回退到笔记标题（title）
     cover_title: typeof config.cover_title === 'string' ? config.cover_title : '',
     cover_sub: typeof config.cover_sub === 'string' ? config.cover_sub : '',
@@ -91,13 +94,15 @@ interface Theme {
   text: string
   sub: string
   chip: string
+  // 该主题最搭的字体 id（仅作推荐标记，不强制切换）
+  fontHint: string
 }
 
 export const THEMES: Theme[] = [
-  { id: 'paper', name: '纸笺白', bg: '#ffffff', bgDecor: 'rgba(15,159,118,0.06)', accent: '#0f9f76', text: '#24332d', sub: '#66736d', chip: 'rgba(15,159,118,0.08)' },
-  { id: 'midnight', name: '终端蓝', bg: '#0e1220', bgDecor: 'rgba(94,234,212,0.05)', accent: '#5eead4', text: '#eef2fa', sub: '#8a93ab', chip: 'rgba(94,234,212,0.09)' },
-  { id: 'ledger', name: '账本绿', bg: '#0d1410', bgDecor: 'rgba(134,239,172,0.05)', accent: '#86efac', text: '#eef5ee', sub: '#93a392', chip: 'rgba(134,239,172,0.09)' },
-  { id: 'ink', name: '灯下米', bg: '#171310', bgDecor: 'rgba(251,191,36,0.05)', accent: '#fbbf24', text: '#f5efe6', sub: '#a89d8c', chip: 'rgba(251,191,36,0.09)' },
+  { id: 'paper', name: '纸笺白', bg: '#ffffff', bgDecor: 'rgba(15,159,118,0.06)', accent: '#0f9f76', text: '#24332d', sub: '#66736d', chip: 'rgba(15,159,118,0.08)', fontHint: 'yozai' },
+  { id: 'midnight', name: '终端蓝', bg: '#0e1220', bgDecor: 'rgba(94,234,212,0.05)', accent: '#5eead4', text: '#eef2fa', sub: '#8a93ab', chip: 'rgba(94,234,212,0.09)', fontHint: 'wenkai' },
+  { id: 'ledger', name: '账本绿', bg: '#0d1410', bgDecor: 'rgba(134,239,172,0.05)', accent: '#86efac', text: '#eef5ee', sub: '#93a392', chip: 'rgba(134,239,172,0.09)', fontHint: 'yozai' },
+  { id: 'ink', name: '灯下米', bg: '#171310', bgDecor: 'rgba(251,191,36,0.05)', accent: '#fbbf24', text: '#f5efe6', sub: '#a89d8c', chip: 'rgba(251,191,36,0.09)', fontHint: 'xiaolai' },
 ]
 
 // 卡片逻辑尺寸（3:4），导出 pixelRatio=2 → 1240x1654，对应小红书 3:4 推荐 1242x1660
@@ -120,13 +125,16 @@ export interface CardFont {
 }
 
 const FONT_BASE = `${import.meta.env.BASE_URL}fonts/`
+// 字体文件走一年期 immutable 强缓存（后端下发 Cache-Control），内容更新时必须递增此版本号换 URL 失效旧缓存
+const FONT_ASSET_VERSION = '20261221a'
+const fontUrl = (file: string): string => `${FONT_BASE}${file}.woff2?v=${FONT_ASSET_VERSION}`
 
 export const FONTS: CardFont[] = [
   { id: 'system', name: '系统黑体', family: FONT_STACK },
-  { id: 'yozai', name: '悠哉手写', family: `'SH Yozai', ${FONT_STACK}`, familyName: 'SH Yozai', url: `${FONT_BASE}yozai.woff2` },
-  { id: 'xiaolai', name: '小赖手写', family: `'SH Xiaolai', ${FONT_STACK}`, familyName: 'SH Xiaolai', url: `${FONT_BASE}xiaolai.woff2` },
-  { id: 'wenkai', name: '霞鹜文楷', family: `'SH WenKai', ${FONT_STACK}`, familyName: 'SH WenKai', url: `${FONT_BASE}wenkai.woff2` },
-  { id: 'longcang', name: '龙藏行草', family: `'SH LongCang', ${FONT_STACK}`, familyName: 'SH LongCang', url: `${FONT_BASE}longcang.woff2` },
+  { id: 'yozai', name: '悠哉手写', family: `'SH Yozai', ${FONT_STACK}`, familyName: 'SH Yozai', url: fontUrl('yozai') },
+  { id: 'xiaolai', name: '小赖手写', family: `'SH Xiaolai', ${FONT_STACK}`, familyName: 'SH Xiaolai', url: fontUrl('xiaolai') },
+  { id: 'wenkai', name: '霞鹜文楷', family: `'SH WenKai', ${FONT_STACK}`, familyName: 'SH WenKai', url: fontUrl('wenkai') },
+  { id: 'longcang', name: '龙藏行草', family: `'SH LongCang', ${FONT_STACK}`, familyName: 'SH LongCang', url: fontUrl('longcang') },
 ]
 
 const fontCssCache = new Map<string, Promise<string>>()
@@ -190,16 +198,48 @@ interface TemplateLayout {
   bodyTop: number
   bodyBottom: number
   footerBottom: number
-  lineHeight: number
-  paraGap: number
   paper: boolean
 }
 
 const LAYOUTS: Record<string, TemplateLayout> = {
-  basic: { padX: 44, headerTop: 44, bodyTop: 140, bodyBottom: 80, footerBottom: 34, lineHeight: 52.5, paraGap: 18, paper: false },
-  // 纸张内缩 26px：正文可用宽 492 → 30px 字号下每行 16 字；正文区 489px → 9 行
-  sticky: { padX: 64, headerTop: 62, bodyTop: 168, bodyBottom: 96, footerBottom: 54, lineHeight: 52, paraGap: 52, paper: true },
-  memo: { padX: 64, headerTop: 62, bodyTop: 168, bodyBottom: 96, footerBottom: 54, lineHeight: 52, paraGap: 52, paper: true },
+  basic: { padX: 44, headerTop: 44, bodyTop: 140, bodyBottom: 80, footerBottom: 34, paper: false },
+  // 纸张内缩 26px：正文可用宽 492px；正文区高度 = 827 - 168 - 96 - 74（序号行）
+  sticky: { padX: 64, headerTop: 62, bodyTop: 168, bodyBottom: 96, footerBottom: 54, paper: true },
+  memo: { padX: 64, headerTop: 62, bodyTop: 168, bodyBottom: 96, footerBottom: 54, paper: true },
+}
+
+// ==================== 字号档位 ====================
+// 只缩放正文与封面主标；页眉/页脚/标签/免责卡字号固定，不随档位变化。
+
+export interface FontScale {
+  id: string
+  name: string
+  bodySize: number
+  coverScale: number
+}
+
+export const FONT_SCALES: FontScale[] = [
+  { id: 'sm', name: '小', bodySize: 26, coverScale: 0.88 },
+  { id: 'md', name: '标准', bodySize: 30, coverScale: 1 },
+  { id: 'lg', name: '大', bodySize: 34, coverScale: 1.12 },
+]
+
+interface Metrics {
+  bodySize: number
+  lineHeight: number
+  paraGap: number
+  coverScale: number
+}
+
+// 行高与段落间距随字号联动：纸张版式的横线/点阵按 lineHeight 画，段落间距取整行才能让基线落在格线上
+const deriveMetrics = (layout: TemplateLayout, scale: FontScale): Metrics => {
+  const lineHeight = layout.paper ? Math.round(scale.bodySize * 1.74) : scale.bodySize * 1.75
+  return {
+    bodySize: scale.bodySize,
+    lineHeight,
+    paraGap: layout.paper ? lineHeight : Math.round(scale.bodySize * 0.6),
+    coverScale: scale.coverScale,
+  }
 }
 
 interface Capacity {
@@ -209,32 +249,27 @@ interface Capacity {
   gapLines: number
 }
 
-// 分卡容量按版式算：横线/点阵版式的段落间距占整行（保持基线落在格线上），所以 gapLines=1
-const CAPACITIES: Record<string, Capacity> = {
-  basic: { maxLines: 9, charsPerLine: 17, maxChunk: 150, gapLines: 0 },
-  sticky: { maxLines: 9, charsPerLine: 16, maxChunk: 144, gapLines: 1 },
-  memo: { maxLines: 9, charsPerLine: 16, maxChunk: 144, gapLines: 1 },
+const BODY_HEADER_H = 74  // 正文卡顶部的序号行（44px）+ 与正文的间距（30px）
+
+// 分卡容量由版式与字号推导：每行字数 = 可用宽 / 字号，行数 = 正文区高度 / 行高（留 2% 余量防贴边）。
+// 标准档在两种版式下都正好是 9 行（基础 17 字/行、纸张 16 字/行），与加档位前完全一致。
+const deriveCapacity = (layout: TemplateLayout, metrics: Metrics): Capacity => {
+  const inner = CARD_W - layout.padX * 2
+  const area = CARD_H - layout.bodyTop - layout.bodyBottom - BODY_HEADER_H
+  const charsPerLine = Math.max(1, Math.floor(inner / metrics.bodySize))
+  const maxLines = Math.max(1, Math.floor((area * 0.98) / metrics.lineHeight))
+  return {
+    maxLines,
+    charsPerLine,
+    maxChunk: charsPerLine * maxLines,
+    gapLines: layout.paper ? 1 : 0,
+  }
 }
 
-// ==================== 颜色工具 / 纸张配色 ====================
-
-const hexToRgb = (hex: string): [number, number, number] => {
-  const raw = hex.replace('#', '')
-  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw
-  return [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)]
-}
-
-const mix = (a: string, b: string, ratio: number): string => {
-  const [r1, g1, b1] = hexToRgb(a)
-  const [r2, g2, b2] = hexToRgb(b)
-  const blend = (x: number, y: number) => Math.round(x + (y - x) * ratio)
-  return `rgb(${blend(r1, r2)}, ${blend(g1, g2)}, ${blend(b1, b2)})`
-}
-
-const isDarkHex = (hex: string): boolean => {
-  const [r, g, b] = hexToRgb(hex)
-  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5
-}
+// ==================== 纸张配色（主题 × 纸张版式的搭配表） ====================
+// 纸张版式的核心是「浅色纸 + 深色墨」：手写体在深色纸上会发灰、荧光色在深色纸上刺眼，
+// 所以三套深色主题改成「深色桌面 + 浅色纸」，主题只决定桌面底色、纸张冷暖与笔迹色。
+// 纸笺白保持原样（薄荷底 + 米色纸），其余三套各自给纸色、墨色、格线、笔迹色单独调色。
 
 interface Paper {
   backdrop: string
@@ -243,30 +278,58 @@ interface Paper {
   sub: string
   line: string
   accent: string
+  chip: string
   shadow: string
 }
 
-// 纸张版式的配色由主题推导：深色主题走「同色系抬亮纸张」，浅色主题走「主题色背景 + 米色便签纸」
-const paperOf = (theme: Theme): Paper =>
-  isDarkHex(theme.bg)
-    ? {
-        backdrop: theme.bg,
-        sheet: mix(theme.bg, '#ffffff', 0.07),
-        ink: theme.text,
-        sub: theme.sub,
-        line: 'rgba(255,255,255,0.13)',
-        accent: theme.accent,
-        shadow: 'rgba(0,0,0,0.45)',
-      }
-    : {
-        backdrop: mix(theme.bg, theme.accent, 0.2),
-        sheet: '#fffdf4',
-        ink: '#2c2a26',
-        sub: '#7a7468',
-        line: 'rgba(120,104,72,0.26)',
-        accent: mix(theme.accent, '#000000', 0.15),
-        shadow: 'rgba(70,58,24,0.18)',
-      }
+const PAPER_PALETTES: Record<string, Paper> = {
+  // 纸笺白：薄荷绿桌面 + 米色便签纸 + 墨绿笔迹（沿用原有观感）
+  paper: {
+    backdrop: 'rgb(207, 236, 228)',
+    sheet: '#fffdf4',
+    ink: '#2c2a26',
+    sub: '#7a7468',
+    line: 'rgba(120,104,72,0.26)',
+    accent: 'rgb(13, 135, 100)',
+    chip: 'rgba(15,159,118,0.10)',
+    shadow: 'rgba(70,58,24,0.18)',
+  },
+  // 终端蓝：藏青桌面 + 冷白纸 + 靛蓝笔迹
+  midnight: {
+    backdrop: '#1a2238',
+    sheet: '#f7f8fc',
+    ink: '#1f2433',
+    sub: '#6d7590',
+    line: 'rgba(70,86,140,0.22)',
+    accent: '#3d5bd9',
+    chip: 'rgba(61,91,217,0.10)',
+    shadow: 'rgba(6,10,28,0.5)',
+  },
+  // 账本绿：墨绿桌面 + 淡青白纸 + 松绿笔迹
+  ledger: {
+    backdrop: '#132a1e',
+    sheet: '#f8fbf5',
+    ink: '#1e2a21',
+    sub: '#6c7d6f',
+    line: 'rgba(60,110,80,0.24)',
+    accent: '#2f7d57',
+    chip: 'rgba(47,125,87,0.10)',
+    shadow: 'rgba(5,18,10,0.5)',
+  },
+  // 灯下米：暖棕桌面 + 旧米黄纸 + 琥珀棕笔迹
+  ink: {
+    backdrop: '#2b2017',
+    sheet: '#fdf6e6',
+    ink: '#2b2118',
+    sub: '#85735f',
+    line: 'rgba(140,105,60,0.26)',
+    accent: '#b0731a',
+    chip: 'rgba(176,115,26,0.12)',
+    shadow: 'rgba(28,18,6,0.5)',
+  },
+}
+
+const paperOf = (theme: Theme): Paper => PAPER_PALETTES[theme.id] ?? PAPER_PALETTES.paper
 
 
 // ==================== 正文自动分卡 ====================
@@ -366,9 +429,11 @@ const cardLabelOf = (spec: CardSpec): string => {
 }
 
 // 封面标题自适应字号：优先一行放下；多行时保证每行 ≥2 字，避免「了」这类单字孤行
-const coverTitleFontSize = (text: string, innerWidth: number): number => {
+const coverTitleFontSize = (text: string, innerWidth: number, scale = 1): number => {
   const chars = [...(text || '')]
-  for (let size = 58; size >= 30; size -= 2) {
+  const maxSize = Math.round(58 * scale)
+  const minSize = Math.round(30 * scale)
+  for (let size = maxSize; size >= minSize; size -= 2) {
     const perLine = Math.floor(innerWidth / size)
     if (perLine <= 0) continue
     if (chars.length <= perLine) return size
@@ -376,7 +441,7 @@ const coverTitleFontSize = (text: string, innerWidth: number): number => {
     const lastLine = chars.length - (lines - 1) * perLine
     if (lines <= 3 && lastLine >= 2) return size
   }
-  return 30
+  return minSize
 }
 
 const decorStyle = (theme: Theme): React.CSSProperties => ({
@@ -490,6 +555,7 @@ const CardView: React.FC<{
   theme: Theme
   templateId: string
   layout: TemplateLayout
+  metrics: Metrics
   paper: Paper | null
   fontFamily: string
   personaName: string
@@ -500,7 +566,7 @@ const CardView: React.FC<{
   withWatermark?: boolean
   category?: string | null
   categorySeq?: number | null
-}> = ({ spec, theme, templateId, layout, paper, fontFamily, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq }) => {
+}> = ({ spec, theme, templateId, layout, metrics, paper, fontFamily, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq }) => {
   const ink = paper ? paper.ink : theme.text
   const sub = paper ? paper.sub : theme.sub
   const accent = paper ? paper.accent : theme.accent
@@ -530,7 +596,7 @@ const CardView: React.FC<{
         <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
         <div style={{ position: 'absolute', top: '38%', left: layout.padX, right: layout.padX, transform: 'translateY(-50%)' }}>
           <div style={{ width: 56, height: 6, background: accent, marginBottom: 28 }} />
-          <div style={{ fontSize: coverTitleFontSize(spec.text || '', inner), fontWeight: 800, lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+          <div style={{ fontSize: coverTitleFontSize(spec.text || '', inner, metrics.coverScale), fontWeight: 800, lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {spec.text}
           </div>
           {coverSub && (
@@ -558,10 +624,10 @@ const CardView: React.FC<{
             </span>
             <span style={{ width: 3, alignSelf: 'stretch', background: accent, opacity: 0.55, flexShrink: 0 }} />
           </div>
-          <div style={{ marginTop: 30, fontSize: 30, lineHeight: `${layout.lineHeight}px`, position: 'relative' }}>
-            {templateId === 'sticky' && paper && <div style={ruledStyle(paper, layout.lineHeight)} />}
+          <div style={{ marginTop: 30, fontSize: metrics.bodySize, lineHeight: `${metrics.lineHeight}px`, position: 'relative' }}>
+            {templateId === 'sticky' && paper && <div style={ruledStyle(paper, metrics.lineHeight)} />}
             {(spec.text || '').split('\n\n').map((para, i) => (
-              <div key={i} style={{ marginTop: i === 0 ? 0 : layout.paraGap, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              <div key={i} style={{ marginTop: i === 0 ? 0 : metrics.paraGap, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                 {para}
               </div>
             ))}
@@ -588,7 +654,7 @@ const CardView: React.FC<{
                 border: `1px solid ${accent}`,
                 color: accent,
                 fontSize: 26,
-                background: theme.chip,
+                background: paper ? paper.chip : theme.chip,
               }}
             >
               #{t}
@@ -674,7 +740,7 @@ export interface PreviewImage {
 
 interface CardStudioProps {
   personas: PersonaLite[]
-  value: { persona_id: number; post_id?: number | null; title: string; body: string; tags: string[]; pillar?: string | null; pillar_seq?: number | null }
+  value: { persona_id: number; post_id?: number | null; title: string; body: string; caption?: string | null; tags: string[]; pillar?: string | null; pillar_seq?: number | null }
   images?: PreviewImage[]
   config: CardConfig
   onConfigChange: (patch: Partial<CardConfig>) => void
@@ -704,7 +770,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
   const [zoomCard, setZoomCard] = useState<number | null>(null)
   const [zoomImage, setZoomImage] = useState<string | null>(null)
   const [device, setDevice] = useState<Device>('desktop')
-  const [slideIdx, setSlideIdx] = useState(0)
+  const [activeKey, setActiveKey] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [stageWidth, setStageWidth] = useState(300)
@@ -713,13 +779,15 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const touchX = useRef<number | null>(null)
 
-  const { persona_id: personaId, post_id: postId, title, body, tags, pillar, pillar_seq: pillarSeq } = value
-  const { generate_cards: generateCards, theme: themeId, template: templateId, font: fontId, cover_title: coverTitle, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
+  const { persona_id: personaId, post_id: postId, title, body, caption: captionNote, tags, pillar, pillar_seq: pillarSeq } = value
+  const { generate_cards: generateCards, theme: themeId, template: templateId, font: fontId, font_scale: fontScaleId, cover_title: coverTitle, cover_sub: coverSub, brand, with_disclaimer: withDisclaimer, with_tags_card: withTagsCard, with_watermark: withWatermark, order } = config
   const persona = personas.find((p) => p.id === personaId)
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0]
   const layout = LAYOUTS[templateId] ?? LAYOUTS.basic
-  const capacity = CAPACITIES[templateId] ?? CAPACITIES.basic
   const font = FONTS.find((f) => f.id === fontId) ?? FONTS[0]
+  const fontScale = FONT_SCALES.find((s) => s.id === fontScaleId) ?? FONT_SCALES[1]
+  const metrics = useMemo(() => deriveMetrics(layout, fontScale), [layout, fontScale])
+  const capacity = useMemo(() => deriveCapacity(layout, metrics), [layout, metrics])
   const paper = useMemo(() => (layout.paper ? paperOf(theme) : null), [layout.paper, theme])
 
   // 预览阶段就把字体拉起来（否则手写体卡片在导出前一直显示系统黑体）
@@ -770,9 +838,21 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
     [orderedGroups, cardSlides],
   )
 
-  const activeIdx = Math.min(slideIdx, Math.max(slides.length - 1, 0))
-
-  useEffect(() => { setSlideIdx(0) }, [slides.length])
+  // 预览位置以「当前卡片的 key」为状态源：切主题/字体/字号/改正文导致重新分卡后，
+  // 同一张内容卡（card:content-N）的 key 不变，仍能对上，预览不退回第一张；
+  // key 对不上（该卡被删/顺序调整后）则回退到上次有效索引并 clamp。
+  const lastValidIdxRef = useRef(0)
+  const activeIdx = useMemo(() => {
+    if (slides.length === 0) return 0
+    if (activeKey) {
+      const idx = slides.findIndex((slide) => slide.key === activeKey)
+      if (idx >= 0) return idx
+    }
+    return Math.min(lastValidIdxRef.current, slides.length - 1)
+  }, [slides, activeKey])
+  useEffect(() => {
+    lastValidIdxRef.current = activeIdx
+  }, [activeIdx])
 
   useEffect(() => {
     const el = viewportRef.current
@@ -796,6 +876,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
       theme={theme}
       templateId={templateId}
       layout={layout}
+      metrics={metrics}
       paper={paper}
       fontFamily={font.family}
       personaName={personaName}
@@ -869,8 +950,9 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
           files.push(new File([blob], `${num}.${ext}`, { type: blob.type || 'image/jpeg' }))
         }
       }
-      const caption = [title || '', body || '', tags.map((t) => `#${t}`).join(' ')].filter((s) => s.trim()).join('\n\n')
-      files.push(new File([caption], '文案.txt', { type: 'text/plain' }))
+      // 文案.txt 优先用发布文案（AI 总结版），留空回退正文全文
+      const captionText = [title || '', (captionNote || body) || '', tags.map((t) => `#${t}`).join(' ')].filter((s) => s.trim()).join('\n\n')
+      files.push(new File([captionText], '文案.txt', { type: 'text/plain' }))
       const form = new FormData()
       files.forEach((f) => form.append('files', f, f.name))
       const token = localStorage.getItem('socialhub.authToken') || ''
@@ -884,9 +966,11 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
       const { dir, files: names } = data.data as { dir: string; files: string[] }
       const link = (name: string) =>
         `/api/social/publish-bundles/file?path=${encodeURIComponent(`${dir}/${name}`)}&token=${encodeURIComponent(token)}`
-      // 本地落盘：优先写入用户指定目录（Chrome/Edge，按 账号/分类/编号_时间戳 子目录），否则回退 zip 下载
+      // 本地落盘：优先写入用户指定目录（Chrome/Edge，按 账号/分类/编号/时间戳 子目录），否则回退 zip 下载
+      // 编号/时间戳 两级直接取服务器返回 dir 的末两段，保证与服务器归档结构一致
       const categorySeg = (pillar || '未分类').trim() || '未分类'
-      const localBase = `${personaName}/${categorySeg}/${dir.split('/').pop()}`
+      const dirParts = dir.split('/')
+      const localBase = `${personaName}/${categorySeg}/${dirParts.slice(-2).join('/')}`
       let savedLocal = false
       const picker = (window as unknown as { showDirectoryPicker?: (opts?: { mode?: string; id?: string }) => Promise<PublishDirHandle> }).showDirectoryPicker
       if (picker) {
@@ -916,7 +1000,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
         }
       }
       if (!savedLocal) {
-        // 回退：下载 zip（内部同样按 账号/分类/编号_时间戳 组织）
+        // 回退：下载 zip（内部同样按 账号/分类/编号/时间戳 组织）
         const zipName = names[names.length - 1]
         const zipResponse = await fetch(link(zipName))
         if (zipResponse.ok) {
@@ -937,7 +1021,10 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
     }
   }
 
-  const go = (delta: number) => setSlideIdx((i) => Math.max(0, Math.min(slides.length - 1, i + delta)))
+  const go = (delta: number) => {
+    const next = Math.max(0, Math.min(slides.length - 1, activeIdx + delta))
+    setActiveKey(slides[next]?.key ?? null)
+  }
   const moveGroup = (from: number, to: number) => {
     if (to < 0 || to >= orderedGroups.length) return
     const next = orderedGroups.map((group) => group.key)
@@ -1021,7 +1108,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
           {slides.length > 1 && (
             <div className="pp-gallery__dots">
               {slides.map((slide, i) => (
-                <button key={slide.key} className={i === activeIdx ? 'is-active' : ''} onClick={() => setSlideIdx(i)} aria-label={`第 ${i + 1} 张`} />
+                <button key={slide.key} className={i === activeIdx ? 'is-active' : ''} onClick={() => setActiveKey(slide.key)} aria-label={`第 ${i + 1} 张`} />
               ))}
             </div>
           )}
@@ -1029,8 +1116,10 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
 
         <div className="pp-copy">
           <h3 className="pp-copy__title">{title || '标题待填写'}</h3>
-          <p className={`pp-copy__body${expanded ? '' : ' is-clamped'}`}>{body || '写下正文后，这里会显示发布后的文案。'}</p>
-          {body.length > 120 && (
+          {/* 正文区域优先显示发布文案（粘贴到平台的内容），没有则回退正文全文（与图卡一致） */}
+          {captionNote && <small className="pp-copy__source">发布文案（粘贴到笔记正文）</small>}
+          <p className={`pp-copy__body${expanded ? '' : ' is-clamped'}`}>{(captionNote || body) || '写下正文后，这里会显示发布后的文案。'}</p>
+          {(captionNote || body).length > 120 && (
             <button className="pp-copy__more" onClick={() => setExpanded((v) => !v)}>{expanded ? '收起' : '展开'}</button>
           )}
           {tags.length > 0 && <div className="pp-copy__tags">{tags.map((tag) => <span key={tag}>#{tag}</span>)}</div>}
@@ -1058,7 +1147,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
                       <div
                         className="pp-order__thumb"
                         onClick={() => {
-                          setSlideIdx(startIndex)
+                          setActiveKey(slides[startIndex]?.key ?? null)
                           if (group.kind === 'cards') setZoomCard(0)
                           else setZoomImage(group.slide.url || null)
                         }}
