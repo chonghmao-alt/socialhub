@@ -1479,10 +1479,11 @@ def _money_plain(value: float) -> str:
 
 
 def _money_short(value: float) -> str:
-    """标题用的紧凑金额（小红书标题 20 字以内）。"""
+    """标题用的紧凑金额（带货币符号，小红书标题 20 字以内）。"""
+    sign = '+' if value >= 0 else '-'
     if abs(value) >= 10000:
-        return f"{value / 10000:+.1f}万"
-    return f"{value:+,.0f}元"
+        return f"{sign}¥{abs(value) / 10000:.1f}万"
+    return f"{sign}¥{abs(value):,.0f}"
 
 
 def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dict:
@@ -1509,18 +1510,17 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     active_n = sum(int(row.get('n') or 0) for row in active_now)
     active_qty = sum(int(row.get('qty') or 0) for row in active_now)
 
-    # 周标签：ISO 周号 + 日期区间，如 26-52W（12/14–12/20）；首屏图卡用
+    # 周标签：ISO 周号 + 日期区间，如 26-51W（12/14–12/20）；首屏图卡用
     week_label = ''
+    week_code = ''
     try:
         iso_year, iso_week, _ = date.fromisoformat(week_start).isocalendar()
-        week_label = (
-            f"{iso_year % 100}-{iso_week}W"
-            f"（{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}）"
-        )
+        week_code = f"{iso_year % 100}-{iso_week}W"
+        week_label = f"{week_code}（{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}）"
     except ValueError:
         week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
 
-    # --- 第 1 页：周标签 + 已了结合计 + 按结果拆解（同一笔钱的总分关系，放一页） ---
+    # --- 第 1 页：周标签 + 已了结合计 + 胜负 + 按结果拆解（同一笔钱的总分关系，放一页） ---
     week_float = float(totals.get('stock_float_cny') or 0)
     total_note = f"（已含手续费 {_money_plain(fees_cny)}"
     if week_float:
@@ -1530,8 +1530,9 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         week_label,
         '',
         f"这周了结 {contracts} 笔，合计 {_money(pnl_cny)}{total_note}。",
+        f"胜 {wins} 笔，负 {losses} 笔。",
         '',
-        '拆开看（已了结）：',
+        '拆开看：',
     ]
     for row in by_outcome:
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
@@ -1548,23 +1549,22 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
             # 卖 PUT / 买 CALL 被指派 = 买入股票；卖 CALL / 买 PUT 被指派 = 卖出股票
             action = '买入' if row.get('direction') == 'buy' else '卖出'
             if row.get('stock_leg_closed'):
-                lines.append(f"· {name}：被指派{action} {shares:,} 股，股票已平仓 {_money(leg_pnl)}（已计入合计）")
+                lines.append(f"· {name}：被指派{action} {shares:,} 股，股票已平仓 {_money(leg_pnl)}")
             elif row.get('estimated'):
                 lines.append(
                     f"· {name}：被指派{action} {shares:,} 股，股票浮盈亏 {_money(leg_pnl)}"
-                    '（按了结日收盘价估算，已计入合计）'
+                    '（按了结日收盘价估算）'
                 )
             else:
                 lines.append(
-                    f"· {name}：被指派{action} {shares:,} 股，股票还没平，浮盈亏暂无行情可估（未计入合计）"
+                    f"· {name}：被指派{action} {shares:,} 股，股票还没平，浮盈亏暂无行情可估"
                 )
 
-    # --- 第 2 页：胜负与复盘 ---
+    # --- 第 2 页：仓位与复盘 ---
     lines += [
         '---',
         '',
-        f"胜 {wins} 笔，负 {losses} 笔。新开仓 {opened_n} 笔 {opened_qty} 张，"
-        f"目前在场 {active_n} 笔 {active_qty} 张。",
+        f"新开仓 {opened_n} 笔 {opened_qty} 张，目前在场 {active_n} 笔 {active_qty} 张。",
         '',
         '复盘：',
     ]
@@ -1618,7 +1618,14 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
     ]
 
-    title = f"上周复盘｜{contracts}笔了结，{_money_short(pnl_cny)}"
+    # 标题：写明具体周号 + 带货币符号的金额；小红书标题 20 字上限，超了先去掉「复盘」
+    amount = _money_short(pnl_cny)
+    if week_code:
+        title = f"{week_code}复盘｜{contracts}笔了结{amount}"
+        if len(title) > 20:
+            title = f"{week_code}｜{contracts}笔了结{amount}"
+    else:
+        title = f"周复盘｜{contracts}笔了结{amount}"
     return {'title': title[:20], 'body': '\n'.join(lines), 'tags': list(DEFAULT_REVIEW_TAGS)}
 
 
