@@ -1518,12 +1518,11 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     except ValueError:
         week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
 
-    # --- 第 1 页：周标签 + 已了结合计（`---` 是图卡硬分页标记） ---
+    # --- 第 1 页：周标签 + 已了结合计 + 按结果拆解（同一笔钱的总分关系，放一页） ---
     lines = [
         week_label,
         '',
         f"这周了结 {contracts} 笔，合计 {_money(pnl_cny)}（已含手续费 {_money_plain(fees_cny)}）。",
-        '---',
         '',
         '拆开看（已了结）：',
     ]
@@ -1531,10 +1530,10 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
         lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(float(row.get('pnl_cny') or 0))}")
 
-    # 分标的（已了结，只有名称/笔数/金额，无任何价位要素）
+    # --- 第 2 页：分标的（已了结，只有名称/笔数/金额，无任何价位要素） ---
     underlyings = closed.get('by_underlying') or []
     if underlyings:
-        lines += ['', '按标的看（已了结）：']
+        lines += ['---', '', '按标的看（已了结）：']
         shown = underlyings[:12]
         for row in shown:
             lines.append(
