@@ -311,3 +311,31 @@ class SocialTradeReview(Base):
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class SocialTradeDefault(Base):
+    """交易复盘默认配置（单行表，id=1）。
+
+    记住最近一次满意的 trade_review 配置（persona / tags / 图卡配置），
+    新建交易复盘帖时自动套用，省去每周重选。source_post_id 记录配置
+    从哪篇帖子复制而来，便于追溯。
+    """
+
+    __tablename__ = 'social_trade_defaults'
+
+    id = Column(PK_TYPE, primary_key=True, autoincrement=True)
+    persona_id = Column(BIGINT, nullable=True, comment='默认 persona')
+    tags = Column(Text, comment='默认标签 JSON 数组')
+    card_config = Column(Text, comment='默认图卡配置 JSON（generate_cards/theme/template 等）')
+    source_post_id = Column(BIGINT, comment='配置来源帖子（复制自哪篇）')
+    updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            'id': self.id,
+            'persona_id': self.persona_id,
+            'tags': _json_loads(self.tags, []),
+            'card_config': _json_loads(self.card_config, {}),
+            'source_post_id': self.source_post_id,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None,
+        }

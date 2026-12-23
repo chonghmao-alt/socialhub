@@ -23,7 +23,7 @@ import zipfile
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
@@ -38,6 +38,7 @@ from .models import (
     SocialPlatform,
     SocialPost,
     SocialPublishRecord,
+    SocialTradeDefault,
     SocialTradeReview,
 )
 from .auth import AUTH_TOKEN, require_admin
@@ -1441,8 +1442,8 @@ class TradeReviewIn(BaseModel):
     persona_id: Optional[int] = None
 
 
-async def _fetch_weekly_review(week_start: date) -> dict:
-    """向 quanterm 只读端点拉取某周聚合数据。"""
+async def _fetch_weekly_review(week_start: date, path: str = '') -> dict:
+    """向 quanterm 只读端点拉取某周数据（path='' 聚合，'/details' 逐笔明细）。"""
     if not WEEKLY_REVIEW_URL or not WEEKLY_REVIEW_TOKEN:
         raise HTTPException(503, '未配置 SOCIAL_WEEKLY_REVIEW_URL / SOCIAL_WEEKLY_REVIEW_TOKEN')
     import httpx
@@ -1450,7 +1451,7 @@ async def _fetch_weekly_review(week_start: date) -> dict:
     try:
         async with httpx.AsyncClient(timeout=WEEKLY_REVIEW_TIMEOUT) as client:
             response = await client.get(
-                WEEKLY_REVIEW_URL.rstrip('/'),
+                WEEKLY_REVIEW_URL.rstrip('/') + path,
                 params={'week_start': week_start.isoformat()},
                 headers={'Authorization': f'Bearer {WEEKLY_REVIEW_TOKEN}'},
             )
@@ -1625,3 +1626,55 @@ async def get_trade_review(post_id: int, db: Session = Depends(get_db)):
     if not review:
         raise HTTPException(404, '该帖子还没有交易复盘快照')
     return {'success': True, 'data': review.to_dict()}
+
+
+@router.get("/trade-reviews/details", dependencies=[Depends(require_admin)])
+async def get_trade_review_details(week_start: date = Query(...), db: Session = Depends(get_db)):
+    """代理上游逐笔明细，仅供属主在明细弹窗里核对聚合数，绝不入正文。"""
+    data = await _fetch_weekly_review(week_start, path='/details')
+    return {'success': True, 'data': data}
+
+
+class TradeDefaultIn(BaseModel):
+    """存默认配置：给 post_id 就从该帖复制，否则用显式传入的字段。"""
+    post_id: Optional[int] = None
+    persona_id: Optional[int] = None
+    tags: Optional[List[str]] = None
+    card_config: Optional[dict] = None
+
+
+@router.get("/trade-reviews/defaults", dependencies=[Depends(require_admin)])
+async def get_trade_review_defaults(db: Session = Depends(get_db)):
+    row = db.query(SocialTradeDefault).filter_by(id=1).first()
+    return {'success': True, 'data': row.to_dict() if row else None}
+
+
+@router.put("/trade-reviews/defaults", dependencies=[Depends(require_admin)])
+async def set_trade_review_defaults(payload: TradeDefaultIn, db: Session = Depends(get_db)):
+    row = db.query(SocialTradeDefault).filter_by(id=1).first()
+    if row is None:
+        row = SocialTradeDefault(id=1)
+        db.add(row)
+
+    if payload.post_id is not None:
+        post = db.query(SocialPost).get(payload.post_id)
+        if not post:
+            raise HTTPException(404, f'帖子 {payload.post_id} 不存在')
+        row.persona_id = post.persona_id
+        row.tags = post.tags
+        row.card_config = post.card_config
+        row.source_post_id = post.id
+    else:
+        if payload.persona_id is not None:
+            row.persona_id = payload.persona_id
+        if payload.tags is not None:
+            row.tags = json.dumps(payload.tags, ensure_ascii=False)
+        if payload.card_config is not None:
+            row.card_config = json.dumps(payload.card_config, ensure_ascii=False)
+        if payload.post_id is None and payload.persona_id is None \
+                and payload.tags is None and payload.card_config is None:
+            raise HTTPException(422, '没有要保存的字段')
+
+    db.commit()
+    db.refresh(row)
+    return {'success': True, 'data': row.to_dict()}
