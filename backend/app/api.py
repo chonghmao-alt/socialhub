@@ -1500,11 +1500,8 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
     closed = payload.get('closed') or {}
     totals = closed.get('totals') or {}
     by_outcome = closed.get('by_outcome') or []
-    opened = payload.get('opened') or []
     active_now = payload.get('active_now') or []
     assigned_open = payload.get('assigned_stock_open') or {}
-    context = payload.get('context') or {}
-    caliber = payload.get('caliber') or {}
 
     week_start = payload.get('week_start') or ''
     week_end = payload.get('week_end') or ''
@@ -1609,21 +1606,8 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         notes.append(f"{len(notes) + 1}）本周没有亏损笔，但卖方的大亏通常出现在被指派之后，不在平仓名单里。")
     lines += notes
 
-    ytd = context.get('year_to_date') or {}
-    cumulative = context.get('cumulative') or {}
+    # 末尾只保留风险提示（合规必需）；全貌与统计区间/口径不再写入正文
     lines += [
-        '---',
-        '',
-        '顺便交代全貌，避免只看一周：',
-        f"· {context.get('year')} 年至今：{_money(float(ytd.get('pnl_cny') or 0))}",
-        f"· 累计：{_money(float(cumulative.get('pnl_cny') or 0))}"
-        f"（{int(cumulative.get('contracts') or 0):,} 笔）",
-        '· 其余在持仓位的浮盈亏不在这个数里',
-        '',
-        f"统计区间：{week_start} 至 {week_end}（北京时间）",
-        '统计口径：' + '；'.join(
-            filter(None, [caliber.get('window'), caliber.get('pnl'), caliber.get('currency')])
-        ) + '。',
         '',
         '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
     ]
