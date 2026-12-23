@@ -1537,7 +1537,7 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
         lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(float(row.get('pnl_cny') or 0))}")
 
-    # 被指派股票腿盈亏（只有名称/股数/金额，无任何价位要素）：真正的风险敞口，值得单独交代
+    # 被指派股票腿盈亏（只有名称/方向/股数/金额，无任何价位要素）：真正的风险敞口，值得单独交代
     stock_legs = payload.get('assigned_stocks') or []
     if stock_legs:
         lines += ['', '被指派的股票腿：']
@@ -1545,15 +1545,19 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
             name = row.get('name') or '其他'
             shares = int(row.get('shares') or 0)
             leg_pnl = float(row.get('stock_pnl_cny') or 0)
+            # 卖 PUT / 买 CALL 被指派 = 买入股票；卖 CALL / 买 PUT 被指派 = 卖出股票
+            action = '买入' if row.get('direction') == 'buy' else '卖出'
             if row.get('stock_leg_closed'):
-                lines.append(f"· {name}：接 {shares:,} 股，股票已平仓 {_money(leg_pnl)}（已计入合计）")
+                lines.append(f"· {name}：被指派{action} {shares:,} 股，股票已平仓 {_money(leg_pnl)}（已计入合计）")
             elif row.get('estimated'):
                 lines.append(
-                    f"· {name}：接 {shares:,} 股，股票浮盈亏 {_money(leg_pnl)}"
+                    f"· {name}：被指派{action} {shares:,} 股，股票浮盈亏 {_money(leg_pnl)}"
                     '（按了结日收盘价估算，已计入合计）'
                 )
             else:
-                lines.append(f"· {name}：接 {shares:,} 股，股票还没平，浮盈亏暂无行情可估（未计入合计）")
+                lines.append(
+                    f"· {name}：被指派{action} {shares:,} 股，股票还没平，浮盈亏暂无行情可估（未计入合计）"
+                )
 
     # --- 第 2 页：胜负与复盘 ---
     lines += [
@@ -1581,8 +1585,8 @@ def _render_trade_review(payload: dict, persona: Optional[SocialPersona]) -> dic
         note = f"{len(notes) + 1}）被指派 {int(assigned.get('contracts') or 0)} 笔："
         if pending_n:
             note += (
-                f"其中 {pending_n} 笔接的股票还没平，浮盈亏已按了结日收盘价计入合计，"
-                '但那是估算，股票卖出前不算落袋。'
+                f"其中 {pending_n} 笔的股票腿还没平，浮盈亏已按了结日收盘价计入合计，"
+                '但那是估算，股票平仓前不算落袋。'
             )
         else:
             note += '接的股票都已平掉，盈亏已计入。'

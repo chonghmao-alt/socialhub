@@ -153,6 +153,7 @@ interface TradeDetailRow {
   close_date: string | null
   stock_leg_open: boolean
   assigned_shares: number | null
+  assigned_direction: 'buy' | 'sell' | null
   assigned_price: number | null
   stock_mark_price: number | null
   stock_mark_date: string | null
@@ -2731,9 +2732,9 @@ const SocialHub: React.FC = () => {
                 columns.push({
                   title: '股票腿',
                   dataIndex: 'assigned_shares',
-                  width: 110,
+                  width: 140,
                   render: (_: unknown, row: TradeDetailRow) => row.assigned_shares
-                    ? <Tag color="orange">{row.assigned_shares} 股{row.stock_leg_open ? '未平' : '已平'}</Tag>
+                    ? <Tag color="orange">{row.assigned_direction === 'sell' ? '卖出' : '买入'} {row.assigned_shares} 股{row.stock_leg_open ? '未平' : '已平'}</Tag>
                     : '—',
                 })
               }
