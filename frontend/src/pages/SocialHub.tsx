@@ -788,11 +788,29 @@ const SocialHub: React.FC = () => {
         { method: 'POST', body: JSON.stringify({ week_start: week.format('YYYY-MM-DD') }) },
       )
       if (res.data) {
-        const next = { ...postDrawer, ...res.data }
+        const server = res.data
+        // 服务端只写标题/正文/标签/笔记类型；其余字段（尤其图卡配置）必须保留本地未保存的编辑，
+        // 否则「改了字号还没保存草稿」会被服务端旧配置顶掉。本地有值（含显式 null）就以本地为准。
+        const keep = <T,>(local: T | undefined, fallback: T): T => (local === undefined ? fallback : local)
+        const next: Post = {
+          ...postDrawer,
+          ...server,
+          caption: keep(postDrawer.caption, server.caption ?? null),
+          card_config: keep(postDrawer.card_config, server.card_config ?? null),
+          cover_note: keep(postDrawer.cover_note, server.cover_note ?? null),
+          pillar: keep(postDrawer.pillar, server.pillar ?? null),
+          plan_item_id: keep(postDrawer.plan_item_id, server.plan_item_id ?? null),
+          media_assets: keep(postDrawer.media_assets, server.media_assets ?? []),
+        }
         setPostDrawer(next)
-        initialPostSnapshot.current = snapshotPost(next)
+        // 基线对齐服务端状态：本地与服务器不一致的字段仍算未保存，关闭编辑器会正常提示
+        initialPostSnapshot.current = snapshotPost(server)
         setReviewSnapshot(res.review || null)
-        message.success('已生成周交易数据并回填标题/正文/标签')
+        const cardDirty = JSON.stringify(normalizeCardConfig(postDrawer.card_config))
+          !== JSON.stringify(normalizeCardConfig(server.card_config))
+        message.success(cardDirty
+          ? '已生成周交易数据；图卡配置有未保存的修改，记得点「保存草稿」'
+          : '已生成周交易数据并回填标题/正文/标签')
         loadAll()
       }
     } catch (e) {
