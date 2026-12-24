@@ -1472,22 +1472,35 @@ async def _fetch_weekly_review(week_start: date, path: str = '') -> dict:
         raise HTTPException(502, '周复盘数据源返回非 JSON') from exc
 
 
+def _usd_rate(payload: dict) -> float:
+    """上游 fx 里的 USD→CNY 汇率；缺失或非法直接报错，不编造数字。"""
+    fx = payload.get('fx') or {}
+    try:
+        rate = float(fx.get('USD_TO_CNY') or 0)
+    except (TypeError, ValueError):
+        rate = 0.0
+    if rate <= 0:
+        raise HTTPException(502, '周复盘数据缺少 USD→CNY 汇率，无法折算美元')
+    return rate
+
+
 def _money(value: float) -> str:
+    """带符号美元金额（对外统一 USD）。"""
     sign = '+' if value >= 0 else '-'
-    return f"{sign}{abs(value):,.0f} 元"
+    return f"{sign}${abs(value):,.0f}"
 
 
 def _money_plain(value: float) -> str:
     """无符号金额（手续费这类没有正负含义的数）。"""
-    return f"{abs(value):,.0f} 元"
+    return f"${abs(value):,.0f}"
 
 
 def _money_short(value: float) -> str:
     """标题用的紧凑金额（带货币符号，小红书标题 20 字以内）。"""
     sign = '+' if value >= 0 else '-'
     if abs(value) >= 10000:
-        return f"{sign}¥{abs(value) / 10000:.1f}万"
-    return f"{sign}¥{abs(value):,.0f}"
+        return f"{sign}${abs(value) / 1000:.1f}k"
+    return f"{sign}${abs(value):,.0f}"
 
 
 def _strike_text(value) -> str:
@@ -1598,26 +1611,26 @@ def _render_trade_review(
     by_outcome = closed.get('by_outcome') or []
     active_now = payload.get('active_now') or []
 
+    # 对外统一 USD：上游金额是人民币折算值，这里按 fx.USD_TO_CNY 统一折回美元
+    usd_rate = _usd_rate(payload)
+
+    def _usd(cny) -> float:
+        try:
+            return float(cny or 0) / usd_rate
+        except (TypeError, ValueError):
+            return 0.0
+
     week_start = payload.get('week_start') or ''
     week_end = payload.get('week_end') or ''
     contracts = int(totals.get('contracts') or 0)
-    pnl_cny = float(totals.get('pnl_cny') or 0)
-    fees_cny = float(totals.get('fees_cny') or 0)
+    pnl_usd = _usd(totals.get('pnl_cny'))
+    fees_usd = _usd(totals.get('fees_cny'))
     wins = int(totals.get('wins') or 0)
     losses = int(totals.get('losses') or 0)
 
-    # 正文统一用「笔数」口径：未了结只给笔数 + 权利金金额（人民币合计 + 原币拆分），不出现张数
+    # 正文统一用「笔数」口径：未了结只给笔数 + 权利金金额（美元合计），不出现张数
     active_n = sum(int(row.get('n') or 0) for row in active_now)
-    active_premium = sum(float(row.get('premium_cny') or 0) for row in active_now)
-    native_parts = []
-    for market, label in (('US', '美股'), ('HK', '港股')):
-        native = sum(
-            float(row.get('premium_native') or 0)
-            for row in active_now if (row.get('market') or '').upper() == market
-        )
-        if native:
-            native_parts.append(f"{label} {native:,.0f} {'美元' if market == 'US' else '港币'}")
-    active_native_note = f"（其中{'、'.join(native_parts)}）" if native_parts else ''
+    active_premium = _usd(sum(float(row.get('premium_cny') or 0) for row in active_now))
 
     # 周标签：ISO 周号 + 日期区间，如 26-51W（12/14–12/20）；首屏图卡用
     week_label = ''
@@ -1630,22 +1643,22 @@ def _render_trade_review(
         week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
 
     # --- 第 1 页：周标签 + 已了结合计 + 胜负 + 按结果拆解（同一笔钱的总分关系，放一页） ---
-    week_float = float(totals.get('stock_float_cny') or 0)
-    total_note = f"（已含手续费 {_money_plain(fees_cny)}"
+    week_float = _usd(totals.get('stock_float_cny'))
+    total_note = f"（已含手续费 {_money_plain(fees_usd)}"
     if week_float:
         total_note += f"；含未平股票腿浮盈亏 {_money(week_float)}"
     total_note += '）'
     lines = [
         week_label,
         '',
-        f"这周了结 {contracts} 笔，合计 {_money(pnl_cny)}{total_note}。",
+        f"这周了结 {contracts} 笔，合计 {_money(pnl_usd)}{total_note}。",
         f"胜 {wins} 笔，负 {losses} 笔。",
         '',
         '拆开看：',
     ]
     for row in by_outcome:
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
-        lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(float(row.get('pnl_cny') or 0))}")
+        lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(_usd(row.get('pnl_cny')))}")
 
     # 被指派股票腿盈亏（名称/方向/股数/行权价/金额；不含成本价与现价）：真正的风险敞口，值得单独交代
     stock_legs = payload.get('assigned_stocks') or []
@@ -1654,7 +1667,7 @@ def _render_trade_review(
         for row in stock_legs:
             name = row.get('name') or '其他'
             shares = int(row.get('shares') or 0)
-            leg_pnl = float(row.get('stock_pnl_cny') or 0)
+            leg_pnl = _usd(row.get('stock_pnl_cny'))
             # 卖 PUT / 买 CALL 被指派 = 买入股票；卖 CALL / 买 PUT 被指派 = 卖出股票
             action = '买入' if row.get('direction') == 'buy' else '卖出'
             strike = row.get('strike')
@@ -1675,7 +1688,7 @@ def _render_trade_review(
     lines += [
         '---',
         '',
-        f"目前未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}{active_native_note}。",
+        f"目前未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。",
         '',
         '交易思路：',
     ]
@@ -1802,7 +1815,7 @@ def _render_trade_review(
         ]
 
     # 标题：写明具体周号 + 带货币符号的金额；小红书标题 20 字上限，超了先去掉「复盘」
-    amount = _money_short(pnl_cny)
+    amount = _money_short(pnl_usd)
     if week_code:
         title = f"{week_code}复盘｜{contracts}笔了结{amount}"
         if len(title) > 20:
