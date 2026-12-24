@@ -1504,6 +1504,25 @@ def _pct_text(value) -> str:
     return f"{num:+.1f}%"
 
 
+def _tier_text(value) -> str:
+    """分位/IV rank 档位：<25 低位、25~75 中位、>=75 高位（阈值固定，不做主观判断）。"""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return ''
+    if num < 25:
+        return '低位'
+    if num < 75:
+        return '中位'
+    return '高位'
+
+
+def _md_text(value) -> str:
+    """日期展示：2026-12-24 → 12-24（与事件条目写法一致）。"""
+    text = str(value or '')
+    return text[5:10] if len(text) >= 10 else ''
+
+
 def _render_trade_review(
     payload: dict,
     persona: Optional[SocialPersona],
@@ -1684,7 +1703,7 @@ def _render_trade_review(
         ideas.append(f"{len(ideas) + 1}）接下来美股重要事件：{'；'.join(items)}。")
 
     # 波动指标全部取富途标的级 IV/HV（与「期权指标采集」页同源），不再用自算实现波动
-    vol_parts, trend_groups = [], {}
+    vol_parts, trend_groups, ratios = [], {}, []
     for idx in indices[:2]:
         name = idx.get('name') or ''
         segs = []
@@ -1693,23 +1712,38 @@ def _render_trade_review(
         if iv is not None:
             seg = f"隐含波动率 {float(iv):.1f}%"
             if iv_rank is not None:
-                seg += f"（IV rank {float(iv_rank):.1f}%）"
+                tier = _tier_text(iv_rank)
+                seg += f"（IV rank {float(iv_rank):.1f}%" + (f"，处于近一年{tier}" if tier else '') + '）'
             segs.append(seg)
         if hv is not None:
             seg = f"历史波动率 {float(hv):.1f}%"
             if hv_pct is not None:
-                seg += f"（近一年 {float(hv_pct):.1f}% 分位）"
+                tier = _tier_text(hv_pct)
+                seg += f"（近一年 {float(hv_pct):.1f}% 分位" + (f"，处于{tier}" if tier else '') + '）'
             segs.append(seg)
-        ratio = idx.get('iv_hv_ratio')
-        if ratio is not None:
-            segs.append(f"IV/HV {float(ratio):.2f}")
+        if idx.get('iv_hv_ratio') is not None:
+            ratios.append(float(idx['iv_hv_ratio']))
         if segs:
             vol_parts.append(f"{name} {'、'.join(segs)}")
         trend = idx.get('trend')
         if trend:
             trend_groups.setdefault(trend, []).append(idx)
     if vol_parts:
-        ideas.append(f"{len(ideas) + 1}）市场波动：{'；'.join(vol_parts)}。")
+        vol_as_of = next((i.get('as_of') for i in indices[:2] if i.get('as_of')), None)
+        head = '市场波动' + (f"（富途指标，数据截至 {_md_text(vol_as_of)}）" if vol_as_of else '')
+        # 数字必须带解读：IV/HV 固定阈值（<0.9 定价偏低 / 0.9~1.1 持平 / >1.1 定价偏高）
+        reading = ''
+        if ratios:
+            rtxt = '、'.join(f"{r:.2f}" for r in ratios)
+            joiner = '分别为' if len(ratios) > 1 else '为'
+            if all(r < 0.9 for r in ratios):
+                note = '期权定价低于已实现波动，卖方收租的定价补偿偏薄'
+            elif all(r > 1.1 for r in ratios):
+                note = '期权定价高于已实现波动，卖方收租有一定溢价'
+            else:
+                note = '期权定价与已实现波动大致持平'
+            reading = f"解读：IV/HV {joiner} {rtxt}，{note}。"
+        ideas.append(f"{len(ideas) + 1}）{head}：{'；'.join(vol_parts)}。{reading}")
 
     # 同一趋势标签的标的合并表述，避免「、」把两个标的的涨跌幅粘在一起
     trend_parts = []
@@ -1729,7 +1763,13 @@ def _render_trade_review(
             seg += '，' + '；'.join(moves)
         trend_parts.append(seg)
     if trend_parts:
-        ideas.append(f"{len(ideas) + 1}）趋势：{'；'.join(trend_parts)}。")
+        price_as_of = next(
+            (i.get('price_as_of') or i.get('as_of') for i in indices[:2]
+             if i.get('price_as_of') or i.get('as_of')),
+            None,
+        )
+        thead = '趋势' + (f"（日K口径，截至 {_md_text(price_as_of)} 收盘）" if price_as_of else '')
+        ideas.append(f"{len(ideas) + 1}）{thead}：{'；'.join(trend_parts)}。")
 
     lines += ideas
 
