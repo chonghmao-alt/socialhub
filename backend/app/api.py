@@ -1523,6 +1523,15 @@ def _md_text(value) -> str:
     return text[5:10] if len(text) >= 10 else ''
 
 
+def _iv_hv_verdict(ratio: float) -> str:
+    """IV/HV 固定阈值解读：<0.9 定价偏低 / 0.9~1.1 持平 / >1.1 定价偏高。"""
+    if ratio < 0.9:
+        return '期权定价低于已实现波动，卖方收租的定价补偿偏薄'
+    if ratio > 1.1:
+        return '期权定价高于已实现波动，卖方收租有一定溢价'
+    return '期权定价与已实现波动大致持平'
+
+
 def _render_trade_review(
     payload: dict,
     persona: Optional[SocialPersona],
@@ -1703,7 +1712,7 @@ def _render_trade_review(
         ideas.append(f"{len(ideas) + 1}）接下来美股重要事件：{'；'.join(items)}。")
 
     # 波动指标全部取富途标的级 IV/HV（与「期权指标采集」页同源），不再用自算实现波动
-    vol_parts, trend_groups, ratios = [], {}, []
+    vol_parts, trend_groups, verdicts = [], {}, []
     for idx in indices[:2]:
         name = idx.get('name') or ''
         segs = []
@@ -1721,8 +1730,11 @@ def _render_trade_review(
                 tier = _tier_text(hv_pct)
                 seg += f"（近一年 {float(hv_pct):.1f}% 分位" + (f"，处于{tier}" if tier else '') + '）'
             segs.append(seg)
-        if idx.get('iv_hv_ratio') is not None:
-            ratios.append(float(idx['iv_hv_ratio']))
+        ratio = idx.get('iv_hv_ratio')
+        if ratio is not None:
+            # IV/HV 跟标的写在一起，避免「分别为」让读者对不上号
+            segs.append(f"IV/HV {float(ratio):.2f}")
+            verdicts.append((name, _iv_hv_verdict(float(ratio))))
         if segs:
             vol_parts.append(f"{name} {'、'.join(segs)}")
         trend = idx.get('trend')
@@ -1730,19 +1742,18 @@ def _render_trade_review(
             trend_groups.setdefault(trend, []).append(idx)
     if vol_parts:
         vol_as_of = next((i.get('as_of') for i in indices[:2] if i.get('as_of')), None)
-        head = '市场波动' + (f"（富途指标，数据截至 {_md_text(vol_as_of)}）" if vol_as_of else '')
-        # 数字必须带解读：IV/HV 固定阈值（<0.9 定价偏低 / 0.9~1.1 持平 / >1.1 定价偏高）
+        head = '市场波动' + (f"（数据截至 {_md_text(vol_as_of)}）" if vol_as_of else '')
+        # 数字必须带解读；结论按标的给，方向一致时合并表述，不一致时逐个标的写
         reading = ''
-        if ratios:
-            rtxt = '、'.join(f"{r:.2f}" for r in ratios)
-            joiner = '分别为' if len(ratios) > 1 else '为'
-            if all(r < 0.9 for r in ratios):
-                note = '期权定价低于已实现波动，卖方收租的定价补偿偏薄'
-            elif all(r > 1.1 for r in ratios):
-                note = '期权定价高于已实现波动，卖方收租有一定溢价'
+        if verdicts:
+            if len({v for _, v in verdicts}) == 1:
+                names = '、'.join(n for n, _ in verdicts)
+                tail = verdicts[0][1]
+                if len(verdicts) > 1:
+                    tail = tail.replace('期权定价', '期权定价均', 1)
+                reading = f"解读：{names} 的{tail}。"
             else:
-                note = '期权定价与已实现波动大致持平'
-            reading = f"解读：IV/HV {joiner} {rtxt}，{note}。"
+                reading = '解读：' + '；'.join(f"{n} {v}" for n, v in verdicts) + '。'
         ideas.append(f"{len(ideas) + 1}）{head}：{'；'.join(vol_parts)}。{reading}")
 
     # 同一趋势标签的标的合并表述，避免「、」把两个标的的涨跌幅粘在一起
