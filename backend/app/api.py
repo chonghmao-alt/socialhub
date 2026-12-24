@@ -1495,6 +1495,15 @@ def _strike_text(value) -> str:
     return f"{num:.4f}".rstrip('0').rstrip('.') or '0'
 
 
+def _pct_text(value) -> str:
+    """涨跌幅展示：带符号、保留一位小数（1.23 → +1.2%）。"""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{num:+.1f}%"
+
+
 def _render_trade_review(
     payload: dict,
     persona: Optional[SocialPersona],
@@ -1509,7 +1518,6 @@ def _render_trade_review(
     totals = closed.get('totals') or {}
     by_outcome = closed.get('by_outcome') or []
     active_now = payload.get('active_now') or []
-    assigned_open = payload.get('assigned_stock_open') or {}
 
     week_start = payload.get('week_start') or ''
     week_end = payload.get('week_end') or ''
@@ -1641,9 +1649,59 @@ def _render_trade_review(
         if items:
             ideas.append(f"{len(ideas) + 1}）上周美股重要事件：{'；'.join(items)}。")
 
-    all_time_shares = sum(int(row.get('shares') or 0) for row in (assigned_open.get('all_time') or []))
-    if all_time_shares:
-        ideas.append(f"{len(ideas) + 1}）风险上：全部未平的被指派股票还有 {all_time_shares:,} 股。")
+    # 下周美股重要事件 + 市场波动/趋势判断（数据侧确定性计算，正文不做主观预测）
+    outlook = payload.get('next_week_outlook') or {}
+    next_events = outlook.get('events') or []
+    indices = outlook.get('indices') or []
+    if next_events or indices:
+        items = []
+        for ev in next_events[:3]:
+            detail = []
+            if ev.get('previous'):
+                detail.append(f"前值 {ev['previous']}")
+            if ev.get('consensus'):
+                detail.append(f"预期 {ev['consensus']}")
+            title = ev.get('title') or ''
+            when = (ev.get('time_bj') or '')[:5]
+            label = f"{when} {title}".strip() if when else title
+            items.append(label + (f"（{'，'.join(detail)}）" if detail else ''))
+        vol_parts, trend_groups = [], {}
+        for idx in indices[:2]:
+            name = idx.get('name') or ''
+            rv = idx.get('rv20')
+            pct = idx.get('rv20_pct')
+            level = idx.get('vol_level') or ''
+            if rv is not None:
+                if pct is not None:
+                    vol_parts.append(f"{name} {rv}%（近一年 {pct}% 分位，{level}）")
+                else:
+                    vol_parts.append(f"{name} {rv}%（{level}）")
+            trend = idx.get('trend')
+            if trend:
+                trend_groups.setdefault(trend, []).append(idx)
+        # 同一趋势标签的标的合并表述，避免「、」把两个标的的涨跌幅粘在一起
+        trend_parts = []
+        for trend, group in trend_groups.items():
+            names = '、'.join((g.get('name') or '') for g in group)
+            seg = f"{names} {'均' if len(group) > 1 else ''}{trend}"
+            moves = []
+            for g in group:
+                parts = []
+                if g.get('ret_5d') is not None:
+                    parts.append(f"近 5 日 {_pct_text(g['ret_5d'])}")
+                if g.get('ret_20d') is not None:
+                    parts.append(f"近 20 日 {_pct_text(g['ret_20d'])}")
+                if parts:
+                    moves.append(f"{g.get('name') or ''} {'、'.join(parts)}")
+            if moves:
+                seg += '，' + '；'.join(moves)
+            trend_parts.append(seg)
+        if vol_parts:
+            items.append('波动上，' + '、'.join(vol_parts))
+        if trend_parts:
+            items.append('趋势上，' + '；'.join(trend_parts))
+        if items:
+            ideas.append(f"{len(ideas) + 1}）接下来美股重要事件与市场判断：{'；'.join(items)}。")
 
     lines += ideas
 
