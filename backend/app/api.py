@@ -1632,28 +1632,44 @@ def _render_trade_review(
     if focus_names:
         ideas.append(f"{len(ideas) + 1}）重点关注标的：{focus_names}。")
 
+    # 上周事件：只讲结果与市场反应（发布当日 SPY 涨跌 + 整周最大单日跌幅），
+    # 不铺前值等细节——对卖方操作真正有影响的是「当天有没有砸盘」。
     if us_events:
         items = []
         for ev in us_events[:3]:
             detail = []
-            if ev.get('previous'):
-                detail.append(f"前值 {ev['previous']}")
-            if ev.get('consensus'):
-                detail.append(f"预期 {ev['consensus']}")
             if ev.get('actual'):
                 detail.append(f"实际 {ev['actual']}")
+            if ev.get('consensus'):
+                detail.append(f"预期 {ev['consensus']}")
             title = ev.get('title') or ''
             when = (ev.get('time_bj') or '')[:5]
             label = f"{when} {title}".strip() if when else title
-            items.append(label + (f"（{'，'.join(detail)}）" if detail else ''))
+            if detail:
+                label += f"（{'，'.join(detail)}）"
+            change = ev.get('spy_change')
+            if change is not None:
+                label += f"，当日 SPY {_pct_text(change)}"
+            items.append(label)
+        market = payload.get('week_market') or {}
+        max_drop = market.get('spy_max_drop')
+        if max_drop is not None:
+            drop = abs(float(max_drop))
+            if drop <= 1.5:
+                note = '单日波动有限'
+            elif drop <= 3:
+                note = '有小幅回撤'
+            else:
+                note = '出现明显回撤'
+            items.append(f"整周 SPY 最大单日跌幅 {drop:.1f}%（{note}）")
         if items:
             ideas.append(f"{len(ideas) + 1}）上周美股重要事件：{'；'.join(items)}。")
 
-    # 下周美股重要事件 + 市场波动/趋势判断（数据侧确定性计算，正文不做主观预测）
+    # 接下来：事件 / 波动 / 趋势分点列出（数据侧确定性计算，正文不做主观预测）
     outlook = payload.get('next_week_outlook') or {}
     next_events = outlook.get('events') or []
     indices = outlook.get('indices') or []
-    if next_events or indices:
+    if next_events:
         items = []
         for ev in next_events[:3]:
             detail = []
@@ -1665,43 +1681,44 @@ def _render_trade_review(
             when = (ev.get('time_bj') or '')[:5]
             label = f"{when} {title}".strip() if when else title
             items.append(label + (f"（{'，'.join(detail)}）" if detail else ''))
-        vol_parts, trend_groups = [], {}
-        for idx in indices[:2]:
-            name = idx.get('name') or ''
-            rv = idx.get('rv20')
-            pct = idx.get('rv20_pct')
-            level = idx.get('vol_level') or ''
-            if rv is not None:
-                if pct is not None:
-                    vol_parts.append(f"{name} {rv}%（近一年 {pct}% 分位，{level}）")
-                else:
-                    vol_parts.append(f"{name} {rv}%（{level}）")
-            trend = idx.get('trend')
-            if trend:
-                trend_groups.setdefault(trend, []).append(idx)
-        # 同一趋势标签的标的合并表述，避免「、」把两个标的的涨跌幅粘在一起
-        trend_parts = []
-        for trend, group in trend_groups.items():
-            names = '、'.join((g.get('name') or '') for g in group)
-            seg = f"{names} {'均' if len(group) > 1 else ''}{trend}"
-            moves = []
-            for g in group:
-                parts = []
-                if g.get('ret_5d') is not None:
-                    parts.append(f"近 5 日 {_pct_text(g['ret_5d'])}")
-                if g.get('ret_20d') is not None:
-                    parts.append(f"近 20 日 {_pct_text(g['ret_20d'])}")
-                if parts:
-                    moves.append(f"{g.get('name') or ''} {'、'.join(parts)}")
-            if moves:
-                seg += '，' + '；'.join(moves)
-            trend_parts.append(seg)
-        if vol_parts:
-            items.append('波动上，' + '、'.join(vol_parts))
-        if trend_parts:
-            items.append('趋势上，' + '；'.join(trend_parts))
-        if items:
-            ideas.append(f"{len(ideas) + 1}）接下来美股重要事件与市场判断：{'；'.join(items)}。")
+        ideas.append(f"{len(ideas) + 1}）接下来美股重要事件：{'；'.join(items)}。")
+
+    vol_parts, trend_groups = [], {}
+    for idx in indices[:2]:
+        name = idx.get('name') or ''
+        rv = idx.get('rv20')
+        pct = idx.get('rv20_pct')
+        level = idx.get('vol_level') or ''
+        if rv is not None:
+            if pct is not None:
+                vol_parts.append(f"{name} {rv}%（近一年 {pct}% 分位，{level}）")
+            else:
+                vol_parts.append(f"{name} {rv}%（{level}）")
+        trend = idx.get('trend')
+        if trend:
+            trend_groups.setdefault(trend, []).append(idx)
+    if vol_parts:
+        ideas.append(f"{len(ideas) + 1}）市场波动：{'、'.join(vol_parts)}。")
+
+    # 同一趋势标签的标的合并表述，避免「、」把两个标的的涨跌幅粘在一起
+    trend_parts = []
+    for trend, group in trend_groups.items():
+        names = '、'.join((g.get('name') or '') for g in group)
+        seg = f"{names} {'均' if len(group) > 1 else ''}{trend}"
+        moves = []
+        for g in group:
+            parts = []
+            if g.get('ret_5d') is not None:
+                parts.append(f"近 5 日 {_pct_text(g['ret_5d'])}")
+            if g.get('ret_20d') is not None:
+                parts.append(f"近 20 日 {_pct_text(g['ret_20d'])}")
+            if parts:
+                moves.append(f"{g.get('name') or ''} {'、'.join(parts)}")
+        if moves:
+            seg += '，' + '；'.join(moves)
+        trend_parts.append(seg)
+    if trend_parts:
+        ideas.append(f"{len(ideas) + 1}）趋势：{'；'.join(trend_parts)}。")
 
     lines += ideas
 
