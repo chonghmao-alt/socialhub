@@ -1423,8 +1423,10 @@ async def generate_weekly_plan(
 WEEKLY_REVIEW_URL = os.getenv('SOCIAL_WEEKLY_REVIEW_URL', '')
 WEEKLY_REVIEW_TOKEN = os.getenv('SOCIAL_WEEKLY_REVIEW_TOKEN', '')
 WEEKLY_REVIEW_TIMEOUT = float(os.getenv('SOCIAL_WEEKLY_REVIEW_TIMEOUT', '15'))
-# 复盘分享页（optionsonspot.com/share/weekly-review/<key>）；未配置则正文不写链接
+# 复盘分享页：短链优先（/w/<code>，code 由分享密钥 + 周一日期算出），未配置密钥时回退长链
 WEEKLY_REVIEW_SHARE_URL = os.getenv('SOCIAL_WEEKLY_REVIEW_SHARE_URL', '')
+WEEKLY_REVIEW_SHARE_KEY = os.getenv('SOCIAL_WEEKLY_REVIEW_SHARE_KEY', '')
+WEEKLY_REVIEW_SHORT_BASE = os.getenv('SOCIAL_WEEKLY_REVIEW_SHORT_BASE', 'https://optionsonspot.com/w')
 
 # outcome 枚举 -> 中文表述，集中在这里避免各处自己造词
 OUTCOME_LABELS = {
@@ -1523,6 +1525,20 @@ def _md_text(value) -> str:
     """日期展示：2026-12-24 → 12-24（与事件条目写法一致）。"""
     text = str(value or '')
     return text[5:10] if len(text) >= 10 else ''
+
+
+def _weekly_review_short_code(week_start: str, share_key: str) -> str:
+    """复盘分享短码：base32(HMAC-SHA256(share_key, 周一日期)[:5])，去掉填充。
+
+    必须与 heatmap 分享端点（app/weekly_review_share.py: short_code_for_week）完全一致：
+    两边用同一个 WEEKLY_REVIEW_SHARE_KEY 和已对齐到周一的 week_start。
+    """
+    import base64
+    import hashlib
+    import hmac
+
+    digest = hmac.new(share_key.encode('utf-8'), week_start.encode('utf-8'), hashlib.sha256).digest()
+    return base64.b32encode(digest[:5]).decode('ascii').rstrip('=')
 
 
 def _iv_hv_verdict(ratio: float) -> str:
@@ -1770,9 +1786,13 @@ def _render_trade_review(
     lines += ideas
 
     # 复盘分享页链接（可选）：完整逐笔明细 + 更详细的复盘与下周思路
-    if WEEKLY_REVIEW_SHARE_URL and week_start:
-        share_url = f"{WEEKLY_REVIEW_SHARE_URL.rstrip('/')}?week={week_start}"
-        lines += ['', f'完整交易明细与复盘：{share_url}']
+    share_link = ''
+    if WEEKLY_REVIEW_SHARE_KEY and week_start:
+        share_link = f"{WEEKLY_REVIEW_SHORT_BASE.rstrip('/')}/{_weekly_review_short_code(week_start, WEEKLY_REVIEW_SHARE_KEY)}"
+    elif WEEKLY_REVIEW_SHARE_URL and week_start:
+        share_link = f"{WEEKLY_REVIEW_SHARE_URL.rstrip('/')}?week={week_start}"
+    if share_link:
+        lines += ['', f'完整交易明细与复盘：{share_link}']
 
     # 风险提示与免责卡只留一处：免责卡开着就交给卡片，正文不再重复
     if not with_disclaimer_card:
