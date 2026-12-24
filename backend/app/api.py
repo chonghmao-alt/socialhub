@@ -1532,6 +1532,39 @@ def _iv_hv_verdict(ratio: float) -> str:
     return '期权定价与已实现波动大致持平'
 
 
+EVENT_SHORT_PREFIXES = ('美国', '季调后')
+EVENT_CALIBER_SUFFIXES = ('月率', '年率', '季率', '周度变动', '初值', '终值', '总数年化')
+
+
+def _event_short(title) -> str:
+    """事件简称：去掉「美国」「季调后」前缀与口径后缀。
+
+    美国零售销售月率 → 零售销售；美国季调后非农就业人口 → 非农就业人口。
+    """
+    text = (title or '').strip()
+    for prefix in EVENT_SHORT_PREFIXES:
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    for suffix in EVENT_CALIBER_SUFFIXES:
+        text = text.replace(suffix, '')
+    return text.strip() or (title or '').strip()
+
+
+def _pick_distinct_dates(events, limit: int = 2):
+    """按发布日去重取前 limit 条：同一份报告的多项指标只留一条，避免占满名额。"""
+    picked, seen = [], set()
+    for ev in events or []:
+        day = (ev.get('time_bj') or '')[:5]
+        if day and day in seen:
+            continue
+        if day:
+            seen.add(day)
+        picked.append(ev)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
 def _render_trade_review(
     payload: dict,
     persona: Optional[SocialPersona],
@@ -1633,154 +1666,104 @@ def _render_trade_review(
     us_events = payload.get('us_events') or []
     ideas = []
 
+    # 1）操作：只讲主力方向与笔数，CC / 裸卖看涨明细留给复盘页
     opened_total = int(activity.get('opened_contracts') or 0)
     csp = int(activity.get('csp') or 0)
     cc = int(activity.get('cc') or 0)
     naked = int(activity.get('naked_call') or 0)
     if opened_total:
         if csp >= cc and csp >= naked:
-            main = 'CSP（卖看跌）'
+            main_label, main_short, main_n = '卖看跌（CSP）', 'CSP', csp
         elif cc >= csp and cc >= naked:
-            main = 'CC（备兑看涨）'
+            main_label, main_short, main_n = '备兑看涨（CC）', 'CC', cc
         else:
-            main = '卖看涨'
-        parts = [f"卖看跌（CSP）{csp} 笔"]
-        if cc:
-            parts.append(f"备兑看涨（CC）{cc} 笔")
-        if naked:
-            parts.append(f"无正股卖看涨 {naked} 笔")
-        # 中文里西文缩写前留空格、缩写后紧跟中文不再留空格
-        main_text = f" {main}" if main[:1].isascii() else main
+            main_label, main_short, main_n = '卖看涨', '卖看涨', naked
         ideas.append(
-            f"{len(ideas) + 1}）操作以{main_text}为主：上周新开仓 {opened_total} 笔，{'、'.join(parts)}。"
+            f"{len(ideas) + 1}）操作：以{main_label}为主，上周新开仓 {opened_total} 笔，其中 {main_short} {main_n} 笔。"
         )
 
+    # 2）重点关注标的
     focus = activity.get('focus_underlyings') or []
     focus_names = '、'.join(str(row.get('name')) for row in focus[:5] if row.get('name'))
     if focus_names:
-        ideas.append(f"{len(ideas) + 1}）重点关注标的：{focus_names}。")
+        ideas.append(f"{len(ideas) + 1}）重点关注：{focus_names}。")
 
-    # 上周事件：只讲结果与市场反应（发布当日 SPY 涨跌 + 整周最大单日跌幅），
-    # 不铺前值等细节——对卖方操作真正有影响的是「当天有没有砸盘」。
-    if us_events:
-        items = []
-        for ev in us_events[:3]:
-            detail = []
-            if ev.get('actual'):
-                detail.append(f"实际 {ev['actual']}")
-            if ev.get('consensus'):
-                detail.append(f"预期 {ev['consensus']}")
-            title = ev.get('title') or ''
-            when = (ev.get('time_bj') or '')[:5]
-            label = f"{when} {title}".strip() if when else title
-            if detail:
-                label += f"（{'，'.join(detail)}）"
-            change = ev.get('spy_change')
-            if change is not None:
-                label += f"，当日 SPY {_pct_text(change)}"
-            items.append(label)
-        market = payload.get('week_market') or {}
-        max_drop = market.get('spy_max_drop')
-        if max_drop is not None:
-            drop = abs(float(max_drop))
-            if drop <= 1.5:
-                note = '单日波动有限'
-            elif drop <= 3:
-                note = '有小幅回撤'
-            else:
-                note = '出现明显回撤'
-            items.append(f"整周 SPY 最大单日跌幅 {drop:.1f}%（{note}）")
-        if items:
-            ideas.append(f"{len(ideas) + 1}）上周美股重要事件：{'；'.join(items)}。")
-
-    # 接下来：事件 / 波动 / 趋势分点列出（数据侧确定性计算，正文不做主观预测）
+    # 3）市场：上周事件 → 接下来事件 → 当前波动 → 趋势，合成一条（完整解读与明细留给复盘页）
     outlook = payload.get('next_week_outlook') or {}
     next_events = outlook.get('events') or []
     indices = outlook.get('indices') or []
-    if next_events:
-        items = []
-        for ev in next_events[:3]:
-            detail = []
-            if ev.get('previous'):
-                detail.append(f"前值 {ev['previous']}")
-            if ev.get('consensus'):
-                detail.append(f"预期 {ev['consensus']}")
-            title = ev.get('title') or ''
-            when = (ev.get('time_bj') or '')[:5]
-            label = f"{when} {title}".strip() if when else title
-            items.append(label + (f"（{'，'.join(detail)}）" if detail else ''))
-        ideas.append(f"{len(ideas) + 1}）接下来美股重要事件：{'；'.join(items)}。")
+    market_clauses = []
 
-    # 波动指标全部取富途标的级 IV/HV（与「期权指标采集」页同源），不再用自算实现波动
-    vol_parts, trend_groups, verdicts = [], {}, []
-    for idx in indices[:2]:
-        name = idx.get('name') or ''
-        segs = []
-        iv, iv_rank = idx.get('iv'), idx.get('iv_rank')
-        hv, hv_pct = idx.get('hv'), idx.get('hv_percentile')
-        if iv is not None:
-            seg = f"隐含波动率 {float(iv):.1f}%"
-            if iv_rank is not None:
-                tier = _tier_text(iv_rank)
-                seg += f"（IV rank {float(iv_rank):.1f}%" + (f"，处于近一年{tier}" if tier else '') + '）'
-            segs.append(seg)
-        if hv is not None:
-            seg = f"历史波动率 {float(hv):.1f}%"
-            if hv_pct is not None:
-                tier = _tier_text(hv_pct)
-                seg += f"（近一年 {float(hv_pct):.1f}% 分位" + (f"，处于{tier}" if tier else '') + '）'
-            segs.append(seg)
-        ratio = idx.get('iv_hv_ratio')
+    past = []
+    past_names = [_event_short(ev.get('title')) for ev in _pick_distinct_dates(us_events, 2)]
+    past_names = [n for n in past_names if n]
+    if past_names:
+        joined = '、'.join(past_names)
+        # 西文缩写结尾时补空格，避免「PPI落地」粘在一起
+        past.append(f"上周{joined}{' ' if joined[-1].isascii() else ''}落地")
+    market = payload.get('week_market') or {}
+    max_drop = market.get('spy_max_drop')
+    if max_drop is not None:
+        drop = abs(float(max_drop))
+        if drop <= 1.5:
+            note = '单日波动有限'
+        elif drop <= 3:
+            note = '有小幅回撤'
+        else:
+            note = '出现明显回撤'
+        past.append(f"整周 SPY 最大单日跌幅 {drop:.1f}%（{note}）")
+    if past:
+        market_clauses.append('，'.join(past))
+
+    upcoming = []
+    for ev in _pick_distinct_dates(next_events, 2):
+        name = _event_short(ev.get('title'))
+        if not name:
+            continue
+        when = (ev.get('time_bj') or '')[:5]
+        upcoming.append(f"{when} {name}".strip())
+    if upcoming:
+        market_clauses.append('接下来 ' + '、'.join(upcoming))
+
+    # 波动只取 SPY（QQQ 与逐项指标留给复盘页），保留档位与 IV/HV 解读
+    spy = indices[0] if indices else None
+    if spy and spy.get('iv') is not None:
+        seg = f"当前 SPY 隐含波动率 {float(spy['iv']):.1f}%"
+        tier = _tier_text(spy.get('iv_rank')) if spy.get('iv_rank') is not None else ''
+        if tier:
+            seg += f"（近一年{tier}）"
+        ratio = spy.get('iv_hv_ratio')
         if ratio is not None:
-            # IV/HV 跟标的写在一起，避免「分别为」让读者对不上号
-            segs.append(f"IV/HV {float(ratio):.2f}")
-            verdicts.append((name, _iv_hv_verdict(float(ratio))))
-        if segs:
-            vol_parts.append(f"{name} {'、'.join(segs)}")
+            seg += f"，IV/HV {float(ratio):.2f}，{_iv_hv_verdict(float(ratio))}"
+        market_clauses.append(seg)
+
+    # 同一趋势标签的标的合并表述，不给 5/20 日涨跌（留给复盘页）
+    trend_groups: dict = {}
+    for idx in indices[:2]:
         trend = idx.get('trend')
         if trend:
-            trend_groups.setdefault(trend, []).append(idx)
-    if vol_parts:
-        vol_as_of = next((i.get('as_of') for i in indices[:2] if i.get('as_of')), None)
-        head = '市场波动' + (f"（数据截至 {_md_text(vol_as_of)}）" if vol_as_of else '')
-        # 数字必须带解读；结论按标的给，方向一致时合并表述，不一致时逐个标的写
-        reading = ''
-        if verdicts:
-            if len({v for _, v in verdicts}) == 1:
-                names = '、'.join(n for n, _ in verdicts)
-                tail = verdicts[0][1]
-                if len(verdicts) > 1:
-                    tail = tail.replace('期权定价', '期权定价均', 1)
-                reading = f"解读：{names} 的{tail}。"
-            else:
-                reading = '解读：' + '；'.join(f"{n} {v}" for n, v in verdicts) + '。'
-        ideas.append(f"{len(ideas) + 1}）{head}：{'；'.join(vol_parts)}。{reading}")
+            trend_groups.setdefault(trend, []).append(idx.get('name') or '')
+    if trend_groups:
+        segs = [
+            f"{'、'.join(names)} {'均' if len(names) > 1 else ''}{trend}"
+            for trend, names in trend_groups.items()
+        ]
+        market_clauses.append('日K口径 ' + '；'.join(segs))
 
-    # 同一趋势标签的标的合并表述，避免「、」把两个标的的涨跌幅粘在一起
-    trend_parts = []
-    for trend, group in trend_groups.items():
-        names = '、'.join((g.get('name') or '') for g in group)
-        seg = f"{names} {'均' if len(group) > 1 else ''}{trend}"
-        moves = []
-        for g in group:
-            parts = []
-            if g.get('ret_5d') is not None:
-                parts.append(f"近 5 日 {_pct_text(g['ret_5d'])}")
-            if g.get('ret_20d') is not None:
-                parts.append(f"近 20 日 {_pct_text(g['ret_20d'])}")
-            if parts:
-                moves.append(f"{g.get('name') or ''} {'、'.join(parts)}")
-        if moves:
-            seg += '，' + '；'.join(moves)
-        trend_parts.append(seg)
-    if trend_parts:
+    if market_clauses:
+        stamps = []
+        vol_as_of = spy.get('as_of') if spy else None
+        if vol_as_of:
+            stamps.append(f"波动数据截至 {_md_text(vol_as_of)}")
         price_as_of = next(
             (i.get('price_as_of') or i.get('as_of') for i in indices[:2]
              if i.get('price_as_of') or i.get('as_of')),
             None,
         )
-        thead = '趋势' + (f"（日K口径，截至 {_md_text(price_as_of)} 收盘）" if price_as_of else '')
-        ideas.append(f"{len(ideas) + 1}）{thead}：{'；'.join(trend_parts)}。")
+        if price_as_of:
+            stamps.append(f"趋势截至 {_md_text(price_as_of)} 收盘")
+        head = '市场' + (f"（{'，'.join(stamps)}）" if stamps else '')
+        ideas.append(f"{len(ideas) + 1}）{head}：{'；'.join(market_clauses)}。")
 
     lines += ideas
 
