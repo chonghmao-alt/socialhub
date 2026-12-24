@@ -1584,44 +1584,68 @@ def _render_trade_review(
                     f"· {name}：被指派{action} {shares:,} 股{strike_note}，股票还没平，浮盈亏暂无行情可估"
                 )
 
-    # --- 第 2 页：仓位与复盘 ---
+    # --- 第 2 页：仓位与交易思路（全部数据驱动，不调 LLM） ---
     lines += [
         '---',
         '',
         f"目前未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}{active_native_note}。",
         '',
-        '复盘：',
+        '交易思路：',
     ]
 
-    notes = []
-    expired = next((r for r in by_outcome if r.get('outcome') == 'expired_otm'), None)
-    if expired and contracts:
-        notes.append(
-            f"1）钱主要是「到期作废」赚的，{contracts} 笔里 {int(expired.get('contracts') or 0)} 笔都是。"
-            '卖方结构就是大部分小赚、极少数大亏，这周刚好没踩到大亏，不代表结构变了。'
-        )
-    assigned = next((r for r in by_outcome if r.get('outcome') == 'assigned'), None)
-    in_week_open = assigned_open.get('in_week') or []
-    all_time_open = assigned_open.get('all_time') or []
-    if assigned:
-        pending_n = sum(int(row.get('n') or 0) for row in in_week_open)
-        shares = sum(int(row.get('shares') or 0) for row in all_time_open)
-        note = f"{len(notes) + 1}）被指派 {int(assigned.get('contracts') or 0)} 笔："
-        if pending_n:
-            note += (
-                f"其中 {pending_n} 笔的股票腿还没平，浮盈亏已按了结日收盘价计入合计，"
-                '但那是估算，股票平仓前不算落袋。'
-            )
+    activity = payload.get('week_activity') or {}
+    us_events = payload.get('us_events') or []
+    ideas = []
+
+    opened_total = int(activity.get('opened_contracts') or 0)
+    csp = int(activity.get('csp') or 0)
+    cc = int(activity.get('cc') or 0)
+    naked = int(activity.get('naked_call') or 0)
+    if opened_total:
+        if csp >= cc and csp >= naked:
+            main = 'CSP（卖看跌）'
+        elif cc >= csp and cc >= naked:
+            main = 'CC（备兑看涨）'
         else:
-            note += '接的股票都已平掉，盈亏已计入。'
-        if shares:
-            note += f"目前全部未平的被指派股票还有 {shares:,} 股，这是最大的隐患。"
-        notes.append(note)
-    if losses:
-        notes.append(f"{len(notes) + 1}）本周有 {losses} 笔亏损，合计 {_money(float(totals.get('loss_pnl_cny') or 0))}。")
-    else:
-        notes.append(f"{len(notes) + 1}）本周没有亏损笔，但卖方的大亏通常出现在被指派之后，不在平仓名单里。")
-    lines += notes
+            main = '卖看涨'
+        parts = [f"卖看跌（CSP）{csp} 笔"]
+        if cc:
+            parts.append(f"备兑看涨（CC）{cc} 笔")
+        if naked:
+            parts.append(f"无正股卖看涨 {naked} 笔")
+        # 中文里西文缩写前留空格、缩写后紧跟中文不再留空格
+        main_text = f" {main}" if main[:1].isascii() else main
+        ideas.append(
+            f"{len(ideas) + 1}）操作以{main_text}为主：上周新开仓 {opened_total} 笔，{'、'.join(parts)}。"
+        )
+
+    focus = activity.get('focus_underlyings') or []
+    focus_names = '、'.join(str(row.get('name')) for row in focus[:5] if row.get('name'))
+    if focus_names:
+        ideas.append(f"{len(ideas) + 1}）重点关注标的：{focus_names}。")
+
+    if us_events:
+        items = []
+        for ev in us_events[:3]:
+            detail = []
+            if ev.get('previous'):
+                detail.append(f"前值 {ev['previous']}")
+            if ev.get('consensus'):
+                detail.append(f"预期 {ev['consensus']}")
+            if ev.get('actual'):
+                detail.append(f"实际 {ev['actual']}")
+            title = ev.get('title') or ''
+            when = (ev.get('time_bj') or '')[:5]
+            label = f"{when} {title}".strip() if when else title
+            items.append(label + (f"（{'，'.join(detail)}）" if detail else ''))
+        if items:
+            ideas.append(f"{len(ideas) + 1}）上周美股重要事件：{'；'.join(items)}。")
+
+    all_time_shares = sum(int(row.get('shares') or 0) for row in (assigned_open.get('all_time') or []))
+    if all_time_shares:
+        ideas.append(f"{len(ideas) + 1}）风险上：全部未平的被指派股票还有 {all_time_shares:,} 股。")
+
+    lines += ideas
 
     # 风险提示与免责卡只留一处：免责卡开着就交给卡片，正文不再重复
     if not with_disclaimer_card:
