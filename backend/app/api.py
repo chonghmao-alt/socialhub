@@ -1423,6 +1423,8 @@ async def generate_weekly_plan(
 WEEKLY_REVIEW_URL = os.getenv('SOCIAL_WEEKLY_REVIEW_URL', '')
 WEEKLY_REVIEW_TOKEN = os.getenv('SOCIAL_WEEKLY_REVIEW_TOKEN', '')
 WEEKLY_REVIEW_TIMEOUT = float(os.getenv('SOCIAL_WEEKLY_REVIEW_TIMEOUT', '15'))
+# 复盘分享页（optionsonspot.com/share/weekly-review/<key>）；未配置则正文不写链接
+WEEKLY_REVIEW_SHARE_URL = os.getenv('SOCIAL_WEEKLY_REVIEW_SHARE_URL', '')
 
 # outcome 枚举 -> 中文表述，集中在这里避免各处自己造词
 OUTCOME_LABELS = {
@@ -1766,6 +1768,11 @@ def _render_trade_review(
         ideas.append(f"{len(ideas) + 1}）{head}：{'；'.join(market_clauses)}。")
 
     lines += ideas
+
+    # 复盘分享页链接（可选）：完整逐笔明细 + 更详细的复盘与下周思路
+    if WEEKLY_REVIEW_SHARE_URL and week_start:
+        share_url = f"{WEEKLY_REVIEW_SHARE_URL.rstrip('/')}?week={week_start}"
+        lines += ['', f'完整交易明细与复盘：{share_url}']
 
     # 风险提示与免责卡只留一处：免责卡开着就交给卡片，正文不再重复
     if not with_disclaimer_card:
