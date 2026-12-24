@@ -1683,22 +1683,33 @@ def _render_trade_review(
             items.append(label + (f"（{'，'.join(detail)}）" if detail else ''))
         ideas.append(f"{len(ideas) + 1}）接下来美股重要事件：{'；'.join(items)}。")
 
+    # 波动指标全部取富途标的级 IV/HV（与「期权指标采集」页同源），不再用自算实现波动
     vol_parts, trend_groups = [], {}
     for idx in indices[:2]:
         name = idx.get('name') or ''
-        rv = idx.get('rv20')
-        pct = idx.get('rv20_pct')
-        level = idx.get('vol_level') or ''
-        if rv is not None:
-            if pct is not None:
-                vol_parts.append(f"{name} {rv}%（近一年 {pct}% 分位，{level}）")
-            else:
-                vol_parts.append(f"{name} {rv}%（{level}）")
+        segs = []
+        iv, iv_rank = idx.get('iv'), idx.get('iv_rank')
+        hv, hv_pct = idx.get('hv'), idx.get('hv_percentile')
+        if iv is not None:
+            seg = f"隐含波动率 {float(iv):.1f}%"
+            if iv_rank is not None:
+                seg += f"（IV rank {float(iv_rank):.1f}%）"
+            segs.append(seg)
+        if hv is not None:
+            seg = f"历史波动率 {float(hv):.1f}%"
+            if hv_pct is not None:
+                seg += f"（近一年 {float(hv_pct):.1f}% 分位）"
+            segs.append(seg)
+        ratio = idx.get('iv_hv_ratio')
+        if ratio is not None:
+            segs.append(f"IV/HV {float(ratio):.2f}")
+        if segs:
+            vol_parts.append(f"{name} {'、'.join(segs)}")
         trend = idx.get('trend')
         if trend:
             trend_groups.setdefault(trend, []).append(idx)
     if vol_parts:
-        ideas.append(f"{len(ideas) + 1}）市场波动：{'、'.join(vol_parts)}。")
+        ideas.append(f"{len(ideas) + 1}）市场波动：{'；'.join(vol_parts)}。")
 
     # 同一趋势标签的标的合并表述，避免「、」把两个标的的涨跌幅粘在一起
     trend_parts = []
