@@ -1428,11 +1428,11 @@ WEEKLY_REVIEW_SHARE_URL = os.getenv('SOCIAL_WEEKLY_REVIEW_SHARE_URL', '')
 WEEKLY_REVIEW_SHARE_KEY = os.getenv('SOCIAL_WEEKLY_REVIEW_SHARE_KEY', '')
 WEEKLY_REVIEW_SHORT_BASE = os.getenv('SOCIAL_WEEKLY_REVIEW_SHORT_BASE', 'https://optionsonspot.com/w')
 
-# outcome 枚举 -> 中文表述，集中在这里避免各处自己造词
+# outcome 枚举 -> 中文表述，集中在这里避免各处自己造词（与复盘分享页口径一致）
 OUTCOME_LABELS = {
-    'expired_otm': '到期作废',
-    'closed_profit': '提前平仓（盈利）',
-    'closed_loss': '提前平仓（亏损）',
+    'expired_otm': '到期作废（OTM）',
+    'closed_profit': '平仓 · 盈利',
+    'closed_loss': '平仓 · 亏损',
     'assigned': '被指派',
 }
 
@@ -1540,6 +1540,47 @@ def _md_text(value) -> str:
     return text[5:10] if len(text) >= 10 else ''
 
 
+def _iso_date(value) -> Optional[date]:
+    """宽松解析日期：'2026-12-25' / '2026-12-25T16:35:15' → date。"""
+    try:
+        return date.fromisoformat(str(value or '')[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_of_date(payload: dict) -> Optional[date]:
+    """数据截至日：优先用上游 generated_at（数据实际生成时间），否则今天。"""
+    stamp = payload.get('generated_at')
+    if stamp:
+        try:
+            return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).date()
+        except ValueError:
+            pass
+    return date.today()
+
+
+def _event_date_text(time_bj, week_end: str) -> str:
+    """事件日期补年份：上游 time_bj 只有 MM-DD，跨年时按报告周最后一天推算。
+
+    月份小于 week_end 月份 → 明年（12 月的周看 1 月事件）。写法与复盘页一致。
+    """
+    md = (time_bj or '')[:5]
+    if not re.match(r'^\d{2}-\d{2}$', md):
+        return md
+    end = _iso_date(week_end)
+    year = end.year if end else date.today().year
+    if end and int(md[:2]) < end.month:
+        year += 1
+    return f"{year}年{int(md[:2])}月{int(md[3:5])}日"
+
+
+def _share_pct(count: int, total: int) -> str:
+    """占比展示（整数百分比）；total 为 0 时返回占位。"""
+    if not total:
+        return '—'
+    return f"{count / total * 100:.0f}%"
+
+
 def _weekly_review_short_code(week_start: str, share_key: str) -> str:
     """复盘分享短码：base32(HMAC-SHA256(share_key, 周一日期)[:5])，去掉填充。
 
@@ -1642,17 +1683,48 @@ def _render_trade_review(
     except ValueError:
         week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
 
+    # 数据截至日：上游生成时间（无则今天）。周未结束时不把阶段数据写成整周复盘。
+    as_of = _as_of_date(payload)
+    as_of_md = f"{as_of.month}/{as_of.day}" if as_of else ''
+    week_end_date = _iso_date(week_end)
+    week_unfinished = bool(as_of and week_end_date and as_of < week_end_date)
+
+    # 原币金额折美元（裸卖明细给的是合约原币）
+    fx = payload.get('fx') or {}
+
+    def _native_usd(value, currency) -> float:
+        try:
+            num = float(value or 0)
+        except (TypeError, ValueError):
+            return 0.0
+        cur = (currency or '').upper()
+        if cur == 'USD':
+            return num
+        if cur == 'CNY':
+            return num / usd_rate
+        if cur == 'HKD':
+            try:
+                hkd = float(fx.get('HKD_TO_CNY') or 0)
+            except (TypeError, ValueError):
+                hkd = 0.0
+            return num * hkd / usd_rate if hkd > 0 else 0.0
+        return 0.0
+
     # --- 第 1 页：周标签 + 已了结合计 + 胜负 + 按结果拆解（同一笔钱的总分关系，放一页） ---
     week_float = _usd(totals.get('stock_float_cny'))
     total_note = f"（已含手续费 {_money_plain(fees_usd)}"
     if week_float:
         total_note += f"；含未平股票腿浮盈亏 {_money(week_float)}"
     total_note += '）'
-    lines = [
-        week_label,
+    win_rate = float(totals.get('win_rate') or 0) * 100
+    win_rate_text = f"{win_rate:.1f}".rstrip('0').rstrip('.') + '%'
+    lines = [week_label]
+    if week_unfinished and as_of_md:
+        lines.append(f"数据截至 {as_of_md}，本周尚未结束。")
+    lines += [
         '',
-        f"这周了结 {contracts} 笔，合计 {_money(pnl_usd)}{total_note}。",
-        f"胜 {wins} 笔，负 {losses} 笔。",
+        f"本周了结 {contracts} 笔，合计 {_money(pnl_usd)}{total_note}。",
+        f"胜 {wins} 笔，负 {losses} 笔，胜率 {win_rate_text}。",
         '',
         '拆开看：',
     ]
@@ -1685,10 +1757,12 @@ def _render_trade_review(
                 )
 
     # --- 第 2 页：仓位与交易思路（全部数据驱动，不调 LLM） ---
+    open_line = f"截至 {as_of_md} 未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。" if as_of_md \
+        else f"未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。"
     lines += [
         '---',
         '',
-        f"目前未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。",
+        open_line,
         '',
         '交易思路：',
     ]
@@ -1697,29 +1771,67 @@ def _render_trade_review(
     us_events = payload.get('us_events') or []
     ideas = []
 
-    # 1）操作：只讲主力方向与笔数，CC / 裸卖看涨明细留给复盘页
+    # 1）操作：只有单一策略占比 ≥60% 才说「为主」，否则并列陈述（避免 8 vs 8 打平时误判）
     opened_total = int(activity.get('opened_contracts') or 0)
     csp = int(activity.get('csp') or 0)
     cc = int(activity.get('cc') or 0)
     naked = int(activity.get('naked_call') or 0)
     if opened_total:
-        if csp >= cc and csp >= naked:
-            main_label, main_short, main_n = '卖看跌（CSP）', 'CSP', csp
-        elif cc >= csp and cc >= naked:
-            main_label, main_short, main_n = '备兑看涨（CC）', 'CC', cc
-        else:
-            main_label, main_short, main_n = '卖看涨', '卖看涨', naked
-        ideas.append(
-            f"{len(ideas) + 1}）操作：以{main_label}为主，上周新开仓 {opened_total} 笔，其中 {main_short} {main_n} 笔。"
+        ranked = sorted(
+            [('卖看跌（CSP）', 'CSP', csp), ('备兑看涨（CC）', 'CC', cc), ('裸卖看涨', '卖看涨', naked)],
+            key=lambda item: -item[2],
         )
+        main_label, main_short, main_n = ranked[0]
+        if main_n / opened_total >= 0.6:
+            ideas.append(
+                f"{len(ideas) + 1}）操作：以{main_label}为主，本周新开仓 {opened_total} 笔，"
+                f"其中 {main_short} {main_n} 笔（{_share_pct(main_n, opened_total)}）。"
+            )
+        else:
+            parts = '、'.join(
+                f"{short} {n} 笔（{_share_pct(n, opened_total)}）" for _label, short, n in ranked if n > 0
+            )
+            ideas.append(f"{len(ideas) + 1}）操作：本周新开仓 {opened_total} 笔，结构较分散：{parts}。")
 
-    # 2）重点关注标的
+    # 2）裸卖敞口：真实存续的上行风险，不能只靠「以 CSP 为主」盖过去
+    naked_open = activity.get('naked_open') or []
+    if naked_open:
+        legs = '、'.join(
+            f"{(row.get('name') or row.get('underlying') or '').strip()} {_strike_text(row.get('strike'))}C"
+            for row in naked_open
+        )
+        naked_qty = sum(int(row.get('qty') or 0) for row in naked_open)
+        naked_premium = sum(_native_usd(row.get('premium_native'), row.get('currency')) for row in naked_open)
+        expiries = sorted((row.get('expiry') or '')[:10] for row in naked_open if row.get('expiry'))
+        # 名义敞口只在全部为美股（每张 100 股）时给出，港股每张股数因标的而异
+        all_us = all(row.get('market') == 'US' and row.get('strike') is not None for row in naked_open)
+        notional = sum(
+            float(row.get('strike') or 0) * 100 * int(row.get('qty') or 0) for row in naked_open
+        ) if all_us else 0.0
+        seg = f"{len(ideas) + 1}）裸卖敞口：{len(naked_open)} 笔在持（{legs}），共 {naked_qty} 张、权利金 {_money_plain(naked_premium)}"
+        if expiries:
+            seg += f"，最早 {_md_text(expiries[0])} 到期"
+        if notional:
+            seg += f"，行权价名义敞口 {_money_plain(notional)}"
+        ideas.append(seg + '。')
+
+    # 3）重点关注标的：给笔数与集中度，只列名字读者看不出仓位分布
     focus = activity.get('focus_underlyings') or []
-    focus_names = '、'.join(str(row.get('name')) for row in focus[:5] if row.get('name'))
-    if focus_names:
-        ideas.append(f"{len(ideas) + 1}）重点关注：{focus_names}。")
+    focus_rows = [
+        (str(row.get('name')), int(row.get('contracts') or 0)) for row in focus[:5] if row.get('name')
+    ]
+    if focus_rows:
+        seg = f"{len(ideas) + 1}）重点关注：" + '、'.join(f"{name} {n} 笔" for name, n in focus_rows) + '。'
+        top3 = sorted(focus_rows, key=lambda item: -item[1])[:3]
+        top3_n = sum(n for _name, n in top3)
+        if len(focus) > 3 and opened_total and top3_n / opened_total >= 0.4:
+            seg += (
+                f"其中 {'、'.join(name for name, _n in top3)} 合计 {top3_n} 笔"
+                f"（{_share_pct(top3_n, opened_total)}）。"
+            )
+        ideas.append(seg)
 
-    # 3）市场：上周事件 → 接下来事件 → 当前波动 → 趋势，合成一条（完整解读与明细留给复盘页）
+    # 4）市场：本周事件 → 接下来事件 → 当前波动 → 趋势，合成一条（完整解读与明细留给复盘页）
     outlook = payload.get('next_week_outlook') or {}
     next_events = outlook.get('events') or []
     indices = outlook.get('indices') or []
@@ -1731,7 +1843,7 @@ def _render_trade_review(
     if past_names:
         joined = '、'.join(past_names)
         # 西文缩写结尾时补空格，避免「PPI落地」粘在一起
-        past.append(f"上周{joined}{' ' if joined[-1].isascii() else ''}落地")
+        past.append(f"本周{joined}{' ' if joined[-1].isascii() else ''}落地")
     market = payload.get('week_market') or {}
     max_drop = market.get('spy_max_drop')
     if max_drop is not None:
@@ -1751,7 +1863,7 @@ def _render_trade_review(
         name = _event_short(ev.get('title'))
         if not name:
             continue
-        when = (ev.get('time_bj') or '')[:5]
+        when = _event_date_text(ev.get('time_bj'), week_end)
         upcoming.append(f"{when} {name}".strip())
     if upcoming:
         market_clauses.append('接下来 ' + '、'.join(upcoming))
@@ -1814,15 +1926,25 @@ def _render_trade_review(
             '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
         ]
 
-    # 标题：写明具体周号 + 带货币符号的金额；小红书标题 20 字上限，超了先去掉「复盘」
+    # 标题：写明具体周号 + 带货币符号的金额；小红书标题 20 字上限，超了先去掉「复盘」。
+    # 周未结束时用「周中」而非「复盘」，避免把阶段数据说成整周收官。
     amount = _money_short(pnl_usd)
+    label = '周中' if week_unfinished else '复盘'
     if week_code:
-        title = f"{week_code}复盘｜{contracts}笔了结{amount}"
+        title = f"{week_code}{label}｜{contracts}笔了结{amount}"
         if len(title) > 20:
             title = f"{week_code}｜{contracts}笔了结{amount}"
     else:
-        title = f"周复盘｜{contracts}笔了结{amount}"
-    return {'title': title[:20], 'body': '\n'.join(lines), 'tags': list(DEFAULT_REVIEW_TAGS)}
+        title = f"周{label}｜{contracts}笔了结{amount}"
+
+    # 标签按实际涉及的市场生成：本周了结 + 当前在持都没有港股/美股时，不挂对应标签
+    markets = {(row.get('market') or '').upper() for row in (closed.get('by_market') or [])}
+    markets |= {(row.get('market') or '').upper() for row in active_now}
+    tags = [
+        t for t in DEFAULT_REVIEW_TAGS
+        if not (t == '港股' and 'HK' not in markets) and not (t == '美股' and 'US' not in markets)
+    ]
+    return {'title': title[:20], 'body': '\n'.join(lines), 'tags': tags}
 
 
 @router.post("/trade-reviews/preview", dependencies=[Depends(require_admin)])
