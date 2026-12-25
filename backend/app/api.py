@@ -23,7 +23,7 @@ import zipfile
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
@@ -1449,8 +1449,8 @@ class TradeReviewIn(BaseModel):
     persona_id: Optional[int] = None
 
 
-async def _fetch_weekly_review(week_start: date, path: str = '') -> dict:
-    """向 quanterm 只读端点拉取某周数据（path='' 聚合，'/details' 逐笔明细）。"""
+async def _fetch_weekly_review(week_start: date) -> dict:
+    """向 quanterm 只读端点拉取某周聚合数据。"""
     if not WEEKLY_REVIEW_URL or not WEEKLY_REVIEW_TOKEN:
         raise HTTPException(503, '未配置 SOCIAL_WEEKLY_REVIEW_URL / SOCIAL_WEEKLY_REVIEW_TOKEN')
     import httpx
@@ -1458,7 +1458,7 @@ async def _fetch_weekly_review(week_start: date, path: str = '') -> dict:
     try:
         async with httpx.AsyncClient(timeout=WEEKLY_REVIEW_TIMEOUT) as client:
             response = await client.get(
-                WEEKLY_REVIEW_URL.rstrip('/') + path,
+                WEEKLY_REVIEW_URL.rstrip('/'),
                 params={'week_start': week_start.isoformat()},
                 headers={'Authorization': f'Bearer {WEEKLY_REVIEW_TOKEN}'},
             )
@@ -1883,13 +1883,6 @@ async def get_trade_review(post_id: int, db: Session = Depends(get_db)):
     if not review:
         raise HTTPException(404, '该帖子还没有交易复盘快照')
     return {'success': True, 'data': review.to_dict()}
-
-
-@router.get("/trade-reviews/details", dependencies=[Depends(require_admin)])
-async def get_trade_review_details(week_start: date = Query(...), db: Session = Depends(get_db)):
-    """代理上游逐笔明细，仅供属主在明细弹窗里核对聚合数，绝不入正文。"""
-    data = await _fetch_weekly_review(week_start, path='/details')
-    return {'success': True, 'data': data}
 
 
 class TradeDefaultIn(BaseModel):
