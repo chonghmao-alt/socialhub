@@ -133,81 +133,12 @@ interface TradeReviewSnapshot {
   updated_at: string | null
 }
 
-interface TradeDetailRow {
-  market: string
-  currency: string
-  underlying: string
-  option_type: string | null
-  side: string | null
-  strike: number | null
-  expiry: string | null
-  qty: number
-  premium_native: number
-  option_pnl_native: number
-  stock_pnl_native: number
-  pnl_native: number
-  pnl_cny: number
-  fees_native: number
-  status: string | null
-  open_date: string | null
-  close_date: string | null
-  stock_leg_open: boolean
-  assigned_shares: number | null
-  assigned_direction: 'buy' | 'sell' | null
-  assigned_price: number | null
-  stock_mark_price: number | null
-  stock_mark_date: string | null
-  stock_float_estimated: boolean
-}
-
-interface TradeDetailGroup {
-  outcome: string
-  contracts: number
-  qty: number
-  pnl_cny: number
-  realized_pnl_cny: number
-  fees_cny: number
-  rows: TradeDetailRow[]
-}
-
-interface TradeOpenRow {
-  market: string
-  currency: string
-  underlying: string
-  option_type: string | null
-  side: string | null
-  strike: number | null
-  expiry: string | null
-  qty: number
-  premium_native: number
-  premium_cny: number
-  fees_native: number
-  open_date: string | null
-  status: string | null
-}
-
-interface TradeDetailsData {
-  week_start: string
-  week_end: string
-  fx: { USD_TO_CNY: number; HKD_TO_CNY: number }
-  groups: TradeDetailGroup[]
-  open_positions?: TradeOpenRow[]
-  open_summary?: { contracts: number; qty: number; premium_cny: number }
-}
-
 interface TradeReviewDefaults {
   persona_id: number | null
   tags: string[]
   card_config: CardConfig | null
   source_post_id: number | null
   updated_at: string | null
-}
-
-const TRADE_OUTCOME_LABELS: Record<string, string> = {
-  assigned: '被指派',
-  expired_otm: '到期作废',
-  closed_profit: '提前平仓（盈利）',
-  closed_loss: '提前平仓（亏损）',
 }
 
 interface PublishRecord {
@@ -388,10 +319,7 @@ const SocialHub: React.FC = () => {
   const [reviewWeek, setReviewWeek] = useState<dayjs.Dayjs | null>(null)
   const [reviewLoading, setReviewLoading] = useState(false)
   const [reviewSnapshot, setReviewSnapshot] = useState<TradeReviewSnapshot | null>(null)
-  // 周交易明细弹窗 + 交易复盘默认配置
-  const [detailsOpen, setDetailsOpen] = useState(false)
-  const [detailsLoading, setDetailsLoading] = useState(false)
-  const [detailsData, setDetailsData] = useState<TradeDetailsData | null>(null)
+  // 交易复盘默认配置
   const [tradeDefaults, setTradeDefaults] = useState<TradeReviewDefaults | null>(null)
 
   // 访问令牌弹窗
@@ -860,26 +788,6 @@ const SocialHub: React.FC = () => {
       .catch(() => undefined)
     return () => { cancelled = true }
   }, [])
-
-  // 周交易明细：查看某周逐笔（被指派/到期作废/提前平仓 分组），供核对聚合数
-  const openTradeDetails = async () => {
-    if (detailsLoading) return
-    const week = reviewWeek
-      ?? (reviewSnapshot?.week_start ? dayjs(reviewSnapshot.week_start) : null)
-      ?? dayjs().subtract(1, 'week')
-    setDetailsLoading(true)
-    try {
-      const res = await api<{ data?: TradeDetailsData }>(
-        `/api/social/trade-reviews/details?week_start=${week.format('YYYY-MM-DD')}`,
-      )
-      setDetailsData(res.data || null)
-      setDetailsOpen(true)
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setDetailsLoading(false)
-    }
-  }
 
   // 把当前编辑器里的 persona/标签/图卡配置存为交易复盘默认配置
   const saveTradeDefaults = async () => {
@@ -2581,7 +2489,6 @@ const SocialHub: React.FC = () => {
                     <Space wrap>
                       <DatePicker picker="week" value={reviewWeek} onChange={(value) => setReviewWeek(value)} placeholder="默认上周" />
                       <Button type="primary" ghost icon={<BarChartOutlined />} loading={reviewLoading} disabled={!postDrawer.id} onClick={generateTradeReview}>生成周数据</Button>
-                      <Button icon={<SearchOutlined />} loading={detailsLoading} onClick={openTradeDetails}>查看上周明细</Button>
                     </Space>
                     {!postDrawer.id && <small className="editor-long-note">先保存草稿，才能生成周数据</small>}
                     {reviewSnapshot && <small className="editor-long-note">当前快照：{reviewSnapshot.week_start} ~ {reviewSnapshot.week_end}{reviewSnapshot.generated_at ? ` · 数据生成于 ${dayjs(reviewSnapshot.generated_at).format('YYYY-MM-DD HH:mm')}` : ''}</small>}
@@ -2594,7 +2501,7 @@ const SocialHub: React.FC = () => {
                       </Tooltip>
                       {tradeDefaults?.updated_at && <small>默认配置更新于 {dayjs(tradeDefaults.updated_at).format('YYYY-MM-DD HH:mm')}</small>}
                     </Space>
-                    <small className="editor-long-note">聚合数据只含金额与笔数（含标的名称/分标的盈亏），不含行权价、到期日、成交价等价位要素；逐笔明细仅在「查看上周明细」弹窗展示，不会写入对外内容。</small>
+                    <small className="editor-long-note">聚合数据只含金额与笔数（含标的名称/分标的盈亏），不含行权价、到期日、成交价等价位要素；逐笔明细以正文末尾的复盘分享链接为准，不在工作台展示。</small>
                   </div>
                 )}
                 <div className="editor-field"><label>内容人设</label><Select value={postDrawer.persona_id} onChange={changeEditorPersona} options={personas.map((persona) => ({ label: persona.name, value: persona.id }))} /></div>
@@ -2720,116 +2627,6 @@ const SocialHub: React.FC = () => {
           </div>
         )}
       </Drawer>
-
-      {/* 周交易明细弹窗：属主核对用，逐笔含标的/行权价，绝不写入对外内容 */}
-      <Modal
-        title={detailsData ? `周交易明细 ${detailsData.week_start} ~ ${detailsData.week_end}` : '周交易明细'}
-        open={detailsOpen}
-        onCancel={() => setDetailsOpen(false)}
-        footer={null}
-        width={960}
-        destroyOnHidden
-      >
-        {detailsLoading && <p style={{ textAlign: 'center' }}>加载中…</p>}
-        {!detailsLoading && detailsData && (
-          <>
-            <p style={{ marginBottom: 12 }}>
-              <small>汇率：USD→CNY {detailsData.fx.USD_TO_CNY} · HKD→CNY {detailsData.fx.HKD_TO_CNY}；盈亏为人民币折算（了结日归属）。被指派未平股票腿的「股票盈亏」按了结日收盘价估算（标「估」）并已计入合计，仅用于核对，勿截图外传。</small>
-            </p>
-            {detailsData.groups.map((group) => {
-              const label = TRADE_OUTCOME_LABELS[group.outcome] || group.outcome
-              const hasFloatEstimate = group.rows.some((row) => row.stock_float_estimated)
-              const columns: ColumnsType<TradeDetailRow> = [
-                { title: '市场', dataIndex: 'market', width: 60 },
-                { title: '标的', dataIndex: 'underlying', width: 110 },
-                { title: '类型', dataIndex: 'option_type', width: 60 },
-                { title: '方向', dataIndex: 'side', width: 70 },
-                { title: '行权价', dataIndex: 'strike', width: 80, render: (v: number | null) => v ?? '—' },
-                { title: '到期', dataIndex: 'expiry', width: 100 },
-                { title: '张数', dataIndex: 'qty', width: 60, align: 'right' },
-                { title: '权利金', dataIndex: 'premium_native', width: 90, align: 'right', render: (v: number) => v.toLocaleString() },
-                { title: '期权盈亏', dataIndex: 'option_pnl_native', width: 95, align: 'right', render: (v: number) => v.toLocaleString() },
-                { title: '股票盈亏', dataIndex: 'stock_pnl_native', width: 110, align: 'right', render: (v: number, row: TradeDetailRow) => (
-                  <span>
-                    {v.toLocaleString()}
-                    {row.stock_float_estimated && (
-                      <Tooltip title={`按了结日收盘价 ${row.stock_mark_price}（${row.stock_mark_date}）× ${row.assigned_shares} 股估算，已计入合计`}>
-                        <Tag style={{ marginLeft: 4 }} color="orange">估</Tag>
-                      </Tooltip>
-                    )}
-                  </span>
-                ) },
-                { title: '盈亏(¥)', dataIndex: 'pnl_cny', width: 100, align: 'right', render: (v: number) => <span style={{ color: v >= 0 ? '#cf1322' : '#3f8600' }}>{v.toLocaleString()}</span> },
-                { title: '手续费', dataIndex: 'fees_native', width: 80, align: 'right', render: (v: number) => v.toLocaleString() },
-                { title: '开仓日', dataIndex: 'open_date', width: 100 },
-                { title: '了结日', dataIndex: 'close_date', width: 100 },
-              ]
-              if (group.outcome === 'assigned') {
-                columns.push({
-                  title: '股票腿',
-                  dataIndex: 'assigned_shares',
-                  width: 140,
-                  render: (_: unknown, row: TradeDetailRow) => row.assigned_shares
-                    ? <Tag color="orange">{row.assigned_direction === 'sell' ? '卖出' : '买入'} {row.assigned_shares} 股{row.stock_leg_open ? '未平' : '已平'}</Tag>
-                    : '—',
-                })
-              }
-              return (
-                <div key={group.outcome} style={{ marginBottom: 20 }}>
-                  <p style={{ marginBottom: 6 }}>
-                    <strong>{label}</strong>
-                    <span style={{ marginLeft: 8 }}>{group.contracts} 笔 · {group.qty} 张 · </span>
-                    <span style={{ color: group.pnl_cny >= 0 ? '#cf1322' : '#3f8600' }}>{group.pnl_cny >= 0 ? '+' : ''}{group.pnl_cny.toLocaleString()} 元</span>
-                    {hasFloatEstimate && Math.abs(group.pnl_cny - group.realized_pnl_cny) > 0.005 && (
-                      <span style={{ marginLeft: 6, color: '#999' }}>（含股票浮盈估算，已实现 {group.realized_pnl_cny.toLocaleString()} 元）</span>
-                    )}
-                    <span style={{ marginLeft: 8, color: '#999' }}>手续费 {group.fees_cny.toLocaleString()} 元</span>
-                  </p>
-                  <Table<TradeDetailRow>
-                    size="small"
-                    rowKey={(row) => `${row.underlying}-${row.expiry}-${row.strike}-${row.option_type}-${row.close_date}-${row.qty}`}
-                    columns={columns}
-                    dataSource={group.rows}
-                    pagination={group.rows.length > 10 ? { pageSize: 10, size: 'small' } : false}
-                  />
-                </div>
-              )
-            })}
-            {detailsData.groups.length === 0 && <p>该周没有已了结的交易。</p>}
-            {/* 未了结（在持）明细：与周窗口无关，取当前全部在持合约，权利金为开仓收到、尚未实现 */}
-            {(detailsData.open_positions || []).length > 0 && (
-              <div style={{ marginTop: 8 }}>
-                <p style={{ marginBottom: 6 }}>
-                  <strong>未了结（在持）</strong>
-                  <span style={{ marginLeft: 8 }}>{detailsData.open_summary?.contracts ?? detailsData.open_positions?.length} 笔 · {detailsData.open_summary?.qty ?? 0} 张 · </span>
-                  <span>权利金 {(detailsData.open_summary?.premium_cny ?? 0).toLocaleString()} 元</span>
-                  <span style={{ marginLeft: 8, color: '#999' }}>开仓收到、尚未实现，不计入上面的合计</span>
-                </p>
-                <Table<TradeOpenRow>
-                  size="small"
-                  rowKey={(row) => `${row.underlying}-${row.expiry}-${row.strike}-${row.option_type}-${row.open_date}-${row.qty}`}
-                  columns={[
-                    { title: '市场', dataIndex: 'market', width: 60 },
-                    { title: '标的', dataIndex: 'underlying', width: 110 },
-                    { title: '类型', dataIndex: 'option_type', width: 60 },
-                    { title: '方向', dataIndex: 'side', width: 70 },
-                    { title: '行权价', dataIndex: 'strike', width: 80, render: (v: number | null) => v ?? '—' },
-                    { title: '到期', dataIndex: 'expiry', width: 100 },
-                    { title: '张数', dataIndex: 'qty', width: 60, align: 'right' },
-                    { title: '权利金', dataIndex: 'premium_native', width: 90, align: 'right', render: (v: number) => v.toLocaleString() },
-                    { title: '权利金(¥)', dataIndex: 'premium_cny', width: 100, align: 'right', render: (v: number) => v.toLocaleString() },
-                    { title: '手续费', dataIndex: 'fees_native', width: 80, align: 'right', render: (v: number) => v.toLocaleString() },
-                    { title: '开仓日', dataIndex: 'open_date', width: 100 },
-                  ] as ColumnsType<TradeOpenRow>}
-                  dataSource={detailsData.open_positions}
-                  pagination={(detailsData.open_positions || []).length > 10 ? { pageSize: 10, size: 'small' } : false}
-                />
-              </div>
-            )}
-          </>
-        )}
-        {!detailsLoading && !detailsData && <p>暂无数据</p>}
-      </Modal>
 
       {/* 规划分组编辑弹窗 */}
       <Modal
