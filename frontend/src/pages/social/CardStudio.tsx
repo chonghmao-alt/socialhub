@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toBlob, toPng } from 'html-to-image'
 import { Button, Input, Modal, Segmented, Space, Switch, message } from 'antd'
 import { DesktopOutlined, DownloadOutlined, DownOutlined, LeftOutlined, MobileOutlined, RightOutlined, SettingOutlined, UpOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
 
 // ==================== 类型（与 SocialHub 共用结构） ====================
 
@@ -89,7 +90,7 @@ const normalizeOrderKeys = (order: string[]): string[] => {
 
 // ==================== 主题 ====================
 
-interface Theme {
+export interface Theme {
   id: string
   name: string
   bg: string
@@ -110,11 +111,11 @@ export const THEMES: Theme[] = [
 ]
 
 // 卡片逻辑尺寸（3:4），导出 pixelRatio=2 → 1240x1654，对应小红书 3:4 推荐 1242x1660
-const CARD_W = 620
-const CARD_H = 827
+export const CARD_W = 620
+export const CARD_H = 827
 
 const FONT_STACK = "-apple-system, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
-const MONO_STACK = "'SF Mono', Menlo, Consolas, monospace"
+export const MONO_STACK = "'SF Mono', Menlo, Consolas, monospace"
 
 // ==================== 字体（自托管 woff2，均为 OFL 授权，授权文件见 public/fonts/） ====================
 // 页面渲染只注入 URL 版 @font-face（保持 document.styleSheets 轻量）；
@@ -196,7 +197,7 @@ export const TEMPLATES: CardTemplate[] = [
   { id: 'memo', name: '备忘', hint: '点阵纸 + 胶带' },
 ]
 
-interface TemplateLayout {
+export interface TemplateLayout {
   padX: number
   headerTop: number
   bodyTop: number
@@ -205,7 +206,7 @@ interface TemplateLayout {
   paper: boolean
 }
 
-const LAYOUTS: Record<string, TemplateLayout> = {
+export const LAYOUTS: Record<string, TemplateLayout> = {
   basic: { padX: 44, headerTop: 44, bodyTop: 140, bodyBottom: 80, footerBottom: 34, paper: false },
   // 纸张内缩 26px：正文可用宽 492px；正文区高度 = 827 - 168 - 96 - 74（序号行）
   sticky: { padX: 64, headerTop: 62, bodyTop: 168, bodyBottom: 96, footerBottom: 54, paper: true },
@@ -228,7 +229,7 @@ export const FONT_SCALES: FontScale[] = [
   { id: 'lg', name: '大', bodySize: 34, coverScale: 1.12 },
 ]
 
-interface Metrics {
+export interface Metrics {
   bodySize: number
   lineHeight: number
   paraGap: number
@@ -236,7 +237,7 @@ interface Metrics {
 }
 
 // 行高与段落间距随字号联动：纸张版式的横线/点阵按 lineHeight 画，段落间距取整行才能让基线落在格线上
-const deriveMetrics = (layout: TemplateLayout, scale: FontScale): Metrics => {
+export const deriveMetrics = (layout: TemplateLayout, scale: FontScale): Metrics => {
   const lineHeight = layout.paper ? Math.round(scale.bodySize * 1.74) : scale.bodySize * 1.75
   return {
     bodySize: scale.bodySize,
@@ -275,7 +276,7 @@ const deriveCapacity = (layout: TemplateLayout, metrics: Metrics): Capacity => {
 // 所以三套深色主题改成「深色桌面 + 浅色纸」，主题只决定桌面底色、纸张冷暖与笔迹色。
 // 纸笺白保持原样（薄荷底 + 米色纸），其余三套各自给纸色、墨色、格线、笔迹色单独调色。
 
-interface Paper {
+export interface Paper {
   backdrop: string
   sheet: string
   ink: string
@@ -286,7 +287,7 @@ interface Paper {
   shadow: string
 }
 
-const PAPER_PALETTES: Record<string, Paper> = {
+export const PAPER_PALETTES: Record<string, Paper> = {
   // 纸笺白：薄荷绿桌面 + 米色便签纸 + 墨绿笔迹（沿用原有观感）
   paper: {
     backdrop: 'rgb(207, 236, 228)',
@@ -333,7 +334,7 @@ const PAPER_PALETTES: Record<string, Paper> = {
   },
 }
 
-const paperOf = (theme: Theme): Paper => PAPER_PALETTES[theme.id] ?? PAPER_PALETTES.paper
+export const paperOf = (theme: Theme): Paper => PAPER_PALETTES[theme.id] ?? PAPER_PALETTES.paper
 
 
 // ==================== 正文自动分卡 ====================
@@ -414,7 +415,7 @@ const splitBody = (body: string, cap: Capacity): string[] => {
 
 // ==================== 卡片渲染（纯内联样式，保证导出还原度） ====================
 
-type CardKind = 'cover' | 'content' | 'tags' | 'disclaimer'
+type CardKind = 'cover' | 'topgain' | 'assigned' | 'content' | 'tags' | 'disclaimer'
 
 interface CardSpec {
   kind: CardKind
@@ -427,13 +428,15 @@ const cardKeyOf = (spec: CardSpec): string =>
 
 const cardLabelOf = (spec: CardSpec): string => {
   if (spec.kind === 'cover') return '封面卡'
+  if (spec.kind === 'topgain') return '收益标的卡'
+  if (spec.kind === 'assigned') return '被指派卡'
   if (spec.kind === 'content') return `正文卡 ${String((spec.index ?? 0) + 1).padStart(2, '0')}`
   if (spec.kind === 'tags') return '标签卡'
   return '免责卡'
 }
 
 // 封面标题自适应字号：优先一行放下；多行时保证每行 ≥2 字，避免「了」这类单字孤行
-const coverTitleFontSize = (text: string, innerWidth: number, scale = 1): number => {
+export const coverTitleFontSize = (text: string, innerWidth: number, scale = 1): number => {
   const chars = [...(text || '')]
   const maxSize = Math.round(58 * scale)
   const minSize = Math.round(30 * scale)
@@ -448,7 +451,7 @@ const coverTitleFontSize = (text: string, innerWidth: number, scale = 1): number
   return minSize
 }
 
-const decorStyle = (theme: Theme): React.CSSProperties => ({
+export const decorStyle = (theme: Theme): React.CSSProperties => ({
   position: 'absolute',
   inset: 0,
   backgroundImage: `linear-gradient(${theme.bgDecor} 1px, transparent 1px), linear-gradient(90deg, ${theme.bgDecor} 1px, transparent 1px)`,
@@ -457,7 +460,7 @@ const decorStyle = (theme: Theme): React.CSSProperties => ({
 })
 
 // 纸张版式背景层：便签 = 圆角纸 + 顶部色条；备忘 = 圆角纸 + 点阵 + 侧边线 + 胶带
-const PaperLayers: React.FC<{ templateId: string; paper: Paper }> = ({ templateId, paper }) => (
+export const PaperLayers: React.FC<{ templateId: string; paper: Paper }> = ({ templateId, paper }) => (
   <>
     <div style={{ position: 'absolute', inset: 26, borderRadius: 22, background: paper.sheet, boxShadow: `0 14px 34px ${paper.shadow}` }} />
     {templateId === 'sticky' && (
@@ -490,7 +493,7 @@ const ruledStyle = (paper: Paper, lineHeight: number): React.CSSProperties => ({
   pointerEvents: 'none',
 })
 
-const Header: React.FC<{ accent: string; personaName: string; top: number; padX: number }> = ({ accent, personaName, top, padX }) => {
+export const Header: React.FC<{ accent: string; personaName: string; top: number; padX: number }> = ({ accent, personaName, top, padX }) => {
   // 右上角留空：让位给小红书自带的图片计数（文章分类在右下角页脚）
   return (
     <div style={{ position: 'absolute', left: padX, right: padX, top }}>
@@ -499,7 +502,7 @@ const Header: React.FC<{ accent: string; personaName: string; top: number; padX:
   )
 }
 
-const Footer: React.FC<{ sub: string; brand: string; category?: string | null; categorySeq?: number | null; bottom: number; padX: number }> = ({ sub, brand, category, categorySeq, bottom, padX }) => {
+export const Footer: React.FC<{ sub: string; brand: string; category?: string | null; categorySeq?: number | null; bottom: number; padX: number }> = ({ sub, brand, category, categorySeq, bottom, padX }) => {
   // 右下角显示文章分类（带自动编号），避开小红书右上角自带的图片计数
   const name = category?.trim() || ''
   const tag = name
@@ -516,7 +519,7 @@ const Footer: React.FC<{ sub: string; brand: string; category?: string | null; c
 }
 
 // 平铺斜纹防盗水印：人设名半透明重复铺满整卡，随导出 PNG 一起画入
-const WatermarkLayer: React.FC<{ ink: string; text: string; fontFamily: string }> = ({ ink, text, fontFamily }) => {
+export const WatermarkLayer: React.FC<{ ink: string; text: string; fontFamily: string }> = ({ ink, text, fontFamily }) => {
   if (!text || !text.trim()) return null
   return (
     <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' }}>
@@ -554,6 +557,798 @@ const WatermarkLayer: React.FC<{ ink: string; text: string; fontFamily: string }
   )
 }
 
+// ==================== 周报数据封面（交易复盘笔记专用） ====================
+// 交易复盘笔记的封面直接给周报数据（盈亏 / 笔数 / 胜率 / 手续费 / 按结果拆分 / 报告日在持），
+// 不再是一行大标题。主题 / 版式 / 字体 / 页眉页脚 / 水印全部沿用图卡体系；独立封面页共用同一份实现。
+
+export interface ReviewOutcomeRow {
+  outcome?: string
+  contracts?: number
+  pnl_cny?: number
+}
+
+export interface ReviewUnderlyingRow {
+  name?: string
+  contracts?: number
+  qty?: number
+  pnl_cny?: number
+}
+
+export interface ReviewAssignedRow {
+  name?: string
+  shares?: number
+  direction?: string
+  strike?: number
+  option_type?: string
+  option_pnl_cny?: number | null
+  stock_pnl_cny?: number | null
+  stock_leg_closed?: boolean
+  estimated?: boolean
+}
+
+export interface ReviewTotals {
+  contracts?: number
+  qty?: number
+  pnl_cny?: number
+  fees_cny?: number
+  wins?: number
+  losses?: number
+  win_rate?: number
+  stock_float_cny?: number
+}
+
+export interface ReviewOpenSummary {
+  contracts?: number
+  qty?: number
+  premium_cny?: number
+}
+
+export interface ReviewPayload {
+  week_start?: string
+  week_end?: string
+  generated_at?: string
+  fx?: { USD_TO_CNY?: number; HKD_TO_CNY?: number }
+  closed?: { totals?: ReviewTotals; by_outcome?: ReviewOutcomeRow[]; by_underlying?: ReviewUnderlyingRow[] }
+  week_activity?: { opened_contracts?: number; csp?: number; cc?: number; naked_call?: number }
+  // 后端生成周数据时把「报告日口径」的在持汇总一起冻结进快照，封面才有「截至 X 未了结 N 笔」
+  open_summary?: ReviewOpenSummary
+  // 当周被指派的股票腿（期权腿 / 股票腿 / 净），供「被指派卡」渲染
+  assigned_stocks?: ReviewAssignedRow[]
+}
+
+export interface CoverModel {
+  weekCode: string
+  range: string
+  pnlText: string
+  pnlValue: number
+  contracts: number
+  winRateText: string
+  feesText: string
+  outcomes: { label: string; contracts: number; pnl: number; pnlText: string }[]
+  openLine: string
+  asOfNote: string
+}
+
+// outcome 枚举 -> 中文表述：与后端 OUTCOME_LABELS、复盘分享页保持同一套词
+const OUTCOME_LABELS: Record<string, string> = {
+  expired_otm: '到期作废（OTM）',
+  closed_profit: '平仓 · 盈利',
+  closed_loss: '平仓 · 亏损',
+  assigned: '被指派',
+}
+
+// 金额统一 USD（与小红书正文、复盘分享页同口径）
+const coverMoney = (value: number): string => `${value >= 0 ? '+' : '-'}$${Math.round(Math.abs(value)).toLocaleString('en-US')}`
+const coverMoneyPlain = (value: number): string => `$${Math.round(Math.abs(value)).toLocaleString('en-US')}`
+
+const coverPctText = (ratio: number): string => {
+  const text = `${(ratio * 100).toFixed(1)}`
+  return `${text.endsWith('.0') ? text.slice(0, -2) : text}%`
+}
+
+// ISO 周号：26-51W（与后端 date.isocalendar() 一致）
+const coverIsoWeekCode = (isoDate: string): string => {
+  const d = new Date(`${isoDate}T00:00:00Z`)
+  if (Number.isNaN(d.getTime())) return ''
+  const target = new Date(d.getTime())
+  const dayNum = (target.getUTCDay() + 6) % 7
+  target.setUTCDate(target.getUTCDate() - dayNum + 3)
+  const firstThursday = new Date(Date.UTC(target.getUTCFullYear(), 0, 4))
+  const firstDayNum = (firstThursday.getUTCDay() + 6) % 7
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - firstDayNum + 3)
+  const week = 1 + Math.round((target.getTime() - firstThursday.getTime()) / (7 * 86400000))
+  return `${target.getUTCFullYear() % 100}-${week}W`
+}
+
+const coverMonthDay = (isoDate: string): string => {
+  const parts = (isoDate || '').slice(5, 10).split('-')
+  return parts.length === 2 ? `${Number(parts[0])}/${Number(parts[1])}` : ''
+}
+
+// 封面最多展示 3 行拆分（到期作废 / 被指派 / 平仓），其余合并成「其他」一行，避免表格挤掉核心数字
+const MAX_OUTCOME_ROWS = 3
+
+// 数据封面标题字号：下方还有盈亏与拆分表，标题最多占 2 行（比通用封面卡的 3 行更紧），
+// 每行至少 2 字避免单字孤行；缩到下限仍放不下就按下限排，由外层整体收缩兜底。
+const weeklyCoverTitleSize = (text: string, innerWidth: number, scale: number): number => {
+  const chars = [...(text || '')]
+  const maxSize = Math.round(52 * scale)
+  const minSize = Math.round(30 * scale)
+  for (let size = maxSize; size >= minSize; size -= 2) {
+    const perLine = Math.floor(innerWidth / size)
+    if (perLine <= 0) continue
+    if (chars.length <= perLine) return size
+    const lines = Math.ceil(chars.length / perLine)
+    const lastLine = chars.length - (lines - 1) * perLine
+    if (lines <= 2 && lastLine >= 2) return size
+  }
+  return minSize
+}
+
+// 报告日口径的封面数据：盈亏/费用/在持一律折 USD；未了结取快照里的 open_summary（上游 /details）
+export const buildCoverModel = (payload: ReviewPayload, openSummary?: ReviewOpenSummary | null): CoverModel | null => {
+  const rate = Number(payload.fx?.USD_TO_CNY || 0)
+  if (!(rate > 0)) return null
+  const usd = (cny?: number | null): number => Number(cny || 0) / rate
+
+  const weekStart = payload.week_start || ''
+  const weekEnd = payload.week_end || ''
+  const totals = payload.closed?.totals || {}
+  const pnl = usd(totals.pnl_cny)
+  const fees = usd(totals.fees_cny)
+
+  const outcomesAll = (payload.closed?.by_outcome || [])
+    .filter((row) => Number(row.contracts || 0) > 0)
+    .map((row) => {
+      const value = usd(row.pnl_cny)
+      return {
+        label: OUTCOME_LABELS[row.outcome || ''] || row.outcome || '其他',
+        contracts: Number(row.contracts || 0),
+        pnl: value,
+        pnlText: coverMoney(value),
+      }
+    })
+    .sort((a, b) => b.contracts - a.contracts)
+  // 封面只放 3 行拆分：其余合并成「其他」，避免长尾把核心数字挤出卡片
+  const outcomes = outcomesAll.slice(0, MAX_OUTCOME_ROWS)
+  const rest = outcomesAll.slice(MAX_OUTCOME_ROWS)
+  if (rest.length) {
+    const restPnl = rest.reduce((sum, row) => sum + row.pnl, 0)
+    outcomes.push({
+      label: '其他',
+      contracts: rest.reduce((sum, row) => sum + row.contracts, 0),
+      pnl: restPnl,
+      pnlText: coverMoney(restPnl),
+    })
+  }
+
+  // 「本周是否结束」按报告周最后一个交易日（周五）判断，与后端正文同一口径
+  const asOf = payload.generated_at ? dayjs(payload.generated_at) : dayjs()
+  const lastTradingDay = weekEnd ? dayjs(weekEnd).subtract(2, 'day') : null
+  const unfinished = Boolean(lastTradingDay && asOf.isBefore(lastTradingDay, 'day'))
+
+  const summary = openSummary ?? payload.open_summary ?? null
+  let openLine = ''
+  if (summary && weekEnd) {
+    const n = Number(summary.contracts || 0)
+    openLine = `截至 ${coverMonthDay(weekEnd)} 未了结 ${n} 笔 · 权利金 ${coverMoneyPlain(usd(summary.premium_cny))}`
+  }
+
+  return {
+    weekCode: coverIsoWeekCode(weekStart),
+    range: `${coverMonthDay(weekStart)}–${coverMonthDay(weekEnd)}`,
+    pnlText: coverMoney(pnl),
+    pnlValue: pnl,
+    contracts: Number(totals.contracts || 0),
+    winRateText: coverPctText(Number(totals.win_rate || 0)),
+    feesText: coverMoneyPlain(fees),
+    outcomes,
+    openLine,
+    asOfNote: unfinished ? `数据截至 ${asOf.format('M/D')}，本周尚未结束` : '',
+  }
+}
+
+// ==================== 收益标的卡（紧跟封面） ====================
+// 只取已了结盈亏为正的标的，按金额降序取前 N 个；进度条长度 = 该标的金额 / 最大标的金额。
+
+export const MAX_TOP_GAINERS = 5
+
+export interface TopGainerRow {
+  name: string
+  contracts: number
+  pnl: number
+  pnlText: string
+  ratio: number
+}
+
+export interface TopGainersModel {
+  weekCode: string
+  range: string
+  rows: TopGainerRow[]
+  totalText: string
+  totalContracts: number
+  positiveCount: number
+}
+
+export const buildTopGainersModel = (payload: ReviewPayload, limit = MAX_TOP_GAINERS): TopGainersModel | null => {
+  const rate = Number(payload.fx?.USD_TO_CNY || 0)
+  if (!(rate > 0)) return null
+  const usd = (cny?: number | null): number => Number(cny || 0) / rate
+
+  const positives = (payload.closed?.by_underlying || [])
+    .map((row) => ({
+      name: (row.name || '').trim(),
+      contracts: Number(row.contracts || 0),
+      pnl: usd(row.pnl_cny),
+    }))
+    .filter((row) => row.name && row.pnl > 0)
+    .sort((a, b) => b.pnl - a.pnl)
+  if (!positives.length) return null
+
+  const rows = positives.slice(0, Math.max(1, limit))
+  const max = rows[0].pnl
+  return {
+    weekCode: coverIsoWeekCode(payload.week_start || ''),
+    range: `${coverMonthDay(payload.week_start || '')}–${coverMonthDay(payload.week_end || '')}`,
+    rows: rows.map((row) => ({
+      ...row,
+      pnlText: coverMoney(row.pnl),
+      ratio: max > 0 ? row.pnl / max : 0,
+    })),
+    totalText: coverMoney(rows.reduce((sum, row) => sum + row.pnl, 0)),
+    totalContracts: rows.reduce((sum, row) => sum + row.contracts, 0),
+    positiveCount: positives.length,
+  }
+}
+
+// ==================== 被指派卡（紧跟收益标的卡） ====================
+// 每条被指派两腿各一条进度条：期权腿 / 股票腿，条长按绝对值相对全场最大值，颜色按正负；
+// 净盈亏 = 两腿之和，标在行首右侧。股票腿未平且无行情时不画条，只给一句说明。
+
+export interface AssignedLegBar {
+  label: string
+  text: string
+  value: number
+  ratio: number
+}
+
+export interface AssignedLegModel {
+  name: string
+  head: string
+  bars: AssignedLegBar[]
+  note: string
+  netText: string
+  netValue: number | null
+}
+
+export interface AssignedModel {
+  weekCode: string
+  range: string
+  legs: AssignedLegModel[]
+  netText: string
+  contracts: number
+}
+
+export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null => {
+  const rate = Number(payload.fx?.USD_TO_CNY || 0)
+  if (!(rate > 0)) return null
+  const usd = (cny?: number | null): number => Number(cny || 0) / rate
+  const rows = payload.assigned_stocks || []
+  if (!rows.length) return null
+
+  const raw = rows.map((row) => {
+    const name = (row.name || '其他').trim()
+    const shares = Number(row.shares || 0)
+    const action = row.direction === 'buy' ? '买入' : '卖出'
+    const strike = row.strike
+    const head = `${action} ${shares.toLocaleString('en-US')} 股${strike === undefined || strike === null ? '' : ` @${Number(strike)}`}`
+
+    const bars: { label: string; text: string; value: number }[] = []
+    let net: number | null = null
+    let note = ''
+
+    const hasOption = row.option_pnl_cny !== undefined && row.option_pnl_cny !== null
+    const optionValue = hasOption ? usd(row.option_pnl_cny) : 0
+    if (hasOption) bars.push({ label: '期权腿', text: coverMoney(optionValue), value: optionValue })
+
+    const hasStock = row.stock_pnl_cny !== undefined && row.stock_pnl_cny !== null
+    if (hasStock && (row.stock_leg_closed || row.estimated)) {
+      const stockValue = usd(row.stock_pnl_cny)
+      bars.push({
+        label: '股票腿',
+        text: row.stock_leg_closed ? coverMoney(stockValue) : `${coverMoney(stockValue)}（估算）`,
+        value: stockValue,
+      })
+      net = optionValue + stockValue
+    } else {
+      note = '股票腿未平，暂无行情'
+    }
+
+    return { name, head, bars, note, net }
+  })
+
+  const maxAbs = Math.max(1e-9, ...raw.flatMap((leg) => leg.bars.map((bar) => Math.abs(bar.value))))
+  const legs: AssignedLegModel[] = raw.map((leg) => ({
+    name: leg.name,
+    head: leg.head,
+    note: leg.note,
+    netValue: leg.net,
+    netText: leg.net === null ? '' : coverMoney(leg.net),
+    bars: leg.bars.map((bar) => ({ ...bar, ratio: Math.abs(bar.value) / maxAbs })),
+  }))
+
+  const nets = legs.filter((leg) => leg.netValue !== null).map((leg) => leg.netValue as number)
+  return {
+    weekCode: coverIsoWeekCode(payload.week_start || ''),
+    range: `${coverMonthDay(payload.week_start || '')}–${coverMonthDay(payload.week_end || '')}`,
+    legs,
+    netText: coverMoney(nets.reduce((sum, value) => sum + value, 0)),
+    contracts: legs.length,
+  }
+}
+
+// 卡片内容区自适应：超出可用高度时整体等比收缩（同时把排版宽度放大 1/k，收缩后仍占满宽度），
+// 内容不足时垂直居中——按收缩后的视觉高度算上边距，不能用 flex justifyContent:center
+// （transform scale 不改变布局高度，会按未缩放高度居中导致顶部被裁）。
+const useCardFit = () => {
+  const outerRef = useRef<HTMLDivElement | null>(null)
+  const innerRef = useRef<HTMLDivElement | null>(null)
+  const [fit, setFit] = useState(1)
+  const [topGap, setTopGap] = useState(0)
+  useLayoutEffect(() => {
+    const outer = outerRef.current
+    const inner = innerRef.current
+    if (!outer || !inner) return
+    const width = outer.clientWidth
+    const height = outer.clientHeight
+    if (!width || !height) return
+    let k = 1
+    for (let i = 0; i < 5; i += 1) {
+      inner.style.width = `${width / k}px`
+      const need = inner.scrollHeight
+      if (need * k <= height + 0.5) break
+      k = Math.max(0.5, height / need)
+    }
+    inner.style.width = `${width / k}px`
+    const need = inner.scrollHeight
+    setFit((prev) => (Math.abs(prev - k) < 0.004 ? prev : k))
+    const gap = Math.max(0, (height - need * k) / 2)
+    setTopGap((prev) => (Math.abs(prev - gap) < 0.5 ? prev : gap))
+  })
+  return { outerRef, innerRef, fit, topGap }
+}
+
+// 数据封面卡（620×827，导出 1240×1654）
+export const WeeklyCoverCard: React.FC<{
+  theme: Theme
+  templateId: string
+  metrics: Metrics
+  paper: Paper | null
+  fontFamily: string
+  personaName: string
+  brand: string
+  title: string
+  sub: string
+  withWatermark: boolean
+  model: CoverModel
+  category?: string | null
+  categorySeq?: number | null
+}> = ({ theme, templateId, metrics, paper, fontFamily, personaName, brand, title, sub, withWatermark, model, category, categorySeq }) => {
+  const layout = LAYOUTS[templateId] ?? LAYOUTS.basic
+  const ink = paper ? paper.ink : theme.text
+  const subColor = paper ? paper.sub : theme.sub
+  const accent = paper ? paper.accent : theme.accent
+  const line = paper ? paper.line : theme.bgDecor
+  const inner = CARD_W - layout.padX * 2
+  // 亏损色：浅底（纸张 / 纸笺白）用深红，深色底用亮红，避免在深色主题上发灰
+  const onLight = Boolean(paper) || theme.id === 'paper'
+  const negative = onLight ? '#b42318' : '#f87171'
+  const pnlColor = model.pnlValue >= 0 ? accent : negative
+
+  // 标题只在手填时出现：笔记标题里的「48笔了结+$2.7k」与下方大数字/指标行重复，
+  // 默认不再回退到笔记标题，避免封面自说自话两遍同一组数字。
+  const titleText = title.trim()
+  const titleSize = titleText ? weeklyCoverTitleSize(titleText, inner, metrics.coverScale) : 0
+  // 大数字按字符数收字号，保证「-$1,234,567」这类长金额也放得下
+  const bigSize = Math.max(
+    44,
+    Math.min(Math.round(88 * metrics.coverScale), Math.floor(inner / (Math.max(1, [...model.pnlText].length) * 0.62))),
+  )
+
+  // 内容区自适应：先按 1:1 排版，超出可用高度时整体等比收缩（同时把排版宽度放大 1/k，
+  // 收缩后仍占满卡片宽度）。导出走同一份节点，PNG 与预览一致。
+  const outerRef = useRef<HTMLDivElement | null>(null)
+  const innerRef = useRef<HTMLDivElement | null>(null)
+  const [fit, setFit] = useState(1)
+  const [topGap, setTopGap] = useState(0)
+  useLayoutEffect(() => {
+    const outer = outerRef.current
+    const inner = innerRef.current
+    if (!outer || !inner) return
+    const width = outer.clientWidth
+    const height = outer.clientHeight
+    if (!width || !height) return
+    let k = 1
+    for (let i = 0; i < 5; i += 1) {
+      inner.style.width = `${width / k}px`
+      const need = inner.scrollHeight
+      if (need * k <= height + 0.5) break
+      k = Math.max(0.5, height / need)
+    }
+    inner.style.width = `${width / k}px`
+    const need = inner.scrollHeight
+    setFit((prev) => (Math.abs(prev - k) < 0.004 ? prev : k))
+    // 内容不足时垂直居中：按「收缩后的视觉高度」算上边距，超高时为 0（不裁顶）。
+    // 不能用 flex justifyContent:center——transform scale 不改变布局高度，会按未缩放高度居中导致顶部被裁。
+    const gap = Math.max(0, (height - need * k) / 2)
+    setTopGap((prev) => (Math.abs(prev - gap) < 0.5 ? prev : gap))
+  })
+
+  const base: React.CSSProperties = {
+    width: CARD_W,
+    height: CARD_H,
+    background: paper ? paper.backdrop : theme.bg,
+    color: ink,
+    fontFamily,
+    boxSizing: 'border-box',
+    position: 'relative',
+    overflow: 'hidden',
+    flexShrink: 0,
+  }
+
+  return (
+    <div style={base}>
+      {paper ? <PaperLayers templateId={templateId} paper={paper} /> : <div style={decorStyle(theme)} />}
+      {withWatermark && <WatermarkLayer ink={ink} text={personaName} fontFamily={fontFamily} />}
+      <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+
+      <div
+        ref={outerRef}
+        style={{
+          position: 'absolute',
+          left: layout.padX,
+          right: layout.padX,
+          top: layout.bodyTop - 28,
+          bottom: layout.footerBottom + 56,
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          ref={innerRef}
+          style={{
+            width: '100%',
+            // 内容不足时垂直居中（topGap 按收缩后的视觉高度算），避免下方留一大片空白
+            marginTop: topGap,
+            transform: `scale(${fit})`,
+            transformOrigin: 'top left',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 26,
+          }}
+        >
+          {/* 周标签 + 钩子标题 */}
+          <div>
+            <span
+              style={{
+                display: 'inline-block',
+                padding: '6px 16px',
+                borderRadius: 999,
+                border: `1px solid ${accent}`,
+                background: paper ? paper.chip : theme.chip,
+                color: accent,
+                fontSize: 20,
+                fontFamily: MONO_STACK,
+                letterSpacing: 0.5,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {model.weekCode} · {model.range}
+            </span>
+            {titleText && (
+              <>
+                <div style={{ width: 56, height: 6, background: accent, margin: '22px 0 20px' }} />
+                <div style={{ fontSize: titleSize, fontWeight: 800, lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {titleText}
+                </div>
+              </>
+            )}
+            {sub.trim() && (
+              <div style={{ marginTop: titleText ? 16 : 18, fontSize: 26, lineHeight: 1.5, color: subColor, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {sub}
+              </div>
+            )}
+          </div>
+
+          {/* 核心数字：本周盈亏 + 三个关键指标 */}
+          <div>
+            <div style={{ fontSize: 20, color: subColor, letterSpacing: 1 }}>本周盈亏（USD）</div>
+            <div style={{ marginTop: 2, fontSize: bigSize, fontWeight: 800, lineHeight: 1.1, color: pnlColor, whiteSpace: 'nowrap' }}>
+              {model.pnlText}
+            </div>
+            <div style={{ marginTop: 12, display: 'flex', flexWrap: 'wrap', gap: '4px 22px', fontSize: 22, color: subColor }}>
+              <span>{model.contracts} 笔了结</span>
+              <span>胜率 {model.winRateText}</span>
+              <span>手续费 {model.feesText}</span>
+            </div>
+          </div>
+
+          {/* 按结果拆分 + 报告日在持（不设小标题：每行自带「到期作废 / 被指派 / 平仓」标签，标题多余） */}
+          <div style={{ borderTop: `2px solid ${accent}` }}>
+            {model.outcomes.map((row) => (
+              <div
+                key={row.label}
+                style={{
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: 12,
+                  padding: '9px 0',
+                  borderBottom: `1px solid ${line}`,
+                  fontSize: 22,
+                }}
+              >
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
+                <span style={{ fontFamily: MONO_STACK, color: subColor, whiteSpace: 'nowrap' }}>{row.contracts} 笔</span>
+                <span style={{ minWidth: 118, fontFamily: MONO_STACK, fontWeight: 700, textAlign: 'right', color: row.pnl >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
+                  {row.pnlText}
+                </span>
+              </div>
+            ))}
+            {(model.openLine || model.asOfNote) && (
+              <div style={{ marginTop: 12, fontSize: 19, lineHeight: 1.55, color: subColor }}>
+                {model.openLine}
+                {model.openLine && model.asOfNote && <br />}
+                {model.asOfNote}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <Footer sub={subColor} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
+    </div>
+  )
+}
+
+// 收益标的卡：沿用封面的主题 / 版式 / 字体 / 页眉页脚 / 水印，金额用进度条表达
+export const WeeklyTopGainersCard: React.FC<{
+  theme: Theme
+  templateId: string
+  paper: Paper | null
+  fontFamily: string
+  personaName: string
+  brand: string
+  withWatermark: boolean
+  model: TopGainersModel
+  category?: string | null
+  categorySeq?: number | null
+}> = ({ theme, templateId, paper, fontFamily, personaName, brand, withWatermark, model, category, categorySeq }) => {
+  const layout = LAYOUTS[templateId] ?? LAYOUTS.basic
+  const ink = paper ? paper.ink : theme.text
+  const subColor = paper ? paper.sub : theme.sub
+  const accent = paper ? paper.accent : theme.accent
+  const line = paper ? paper.line : theme.bgDecor
+
+  // 与封面同一套自适应：超出可用高度时整体等比收缩，内容不足时垂直居中
+  const { outerRef, innerRef, fit, topGap } = useCardFit()
+
+  const base: React.CSSProperties = {
+    width: CARD_W,
+    height: CARD_H,
+    background: paper ? paper.backdrop : theme.bg,
+    color: ink,
+    fontFamily,
+    boxSizing: 'border-box',
+    position: 'relative',
+    overflow: 'hidden',
+    flexShrink: 0,
+  }
+
+  return (
+    <div style={base}>
+      {paper ? <PaperLayers templateId={templateId} paper={paper} /> : <div style={decorStyle(theme)} />}
+      {withWatermark && <WatermarkLayer ink={ink} text={personaName} fontFamily={fontFamily} />}
+      <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+
+      <div
+        ref={outerRef}
+        style={{
+          position: 'absolute',
+          left: layout.padX,
+          right: layout.padX,
+          top: layout.bodyTop - 28,
+          bottom: layout.footerBottom + 56,
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          ref={innerRef}
+          style={{
+            width: '100%',
+            marginTop: topGap,
+            transform: `scale(${fit})`,
+            transformOrigin: 'top left',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 26,
+          }}
+        >
+          <div>
+            <span
+              style={{
+                display: 'inline-block',
+                padding: '6px 16px',
+                borderRadius: 999,
+                border: `1px solid ${accent}`,
+                background: paper ? paper.chip : theme.chip,
+                color: accent,
+                fontSize: 20,
+                fontFamily: MONO_STACK,
+                letterSpacing: 0.5,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {model.weekCode} · {model.range}
+            </span>
+            <div style={{ marginTop: 22, fontSize: 36, fontWeight: 800, lineHeight: 1.3 }}>收益标的 Top {model.rows.length}</div>
+            <div style={{ marginTop: 8, fontSize: 21, color: subColor }}>
+              合计 {model.totalText} · {model.totalContracts} 笔
+              {model.positiveCount > model.rows.length ? `（共 ${model.positiveCount} 只正收益）` : ''}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            {model.rows.map((row) => (
+              <div key={row.name}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 26, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {row.name}
+                  </span>
+                  <span style={{ fontFamily: MONO_STACK, fontSize: 20, color: subColor, whiteSpace: 'nowrap' }}>{row.contracts} 笔</span>
+                  <span style={{ minWidth: 112, textAlign: 'right', fontFamily: MONO_STACK, fontSize: 24, fontWeight: 700, color: accent, whiteSpace: 'nowrap' }}>
+                    {row.pnlText}
+                  </span>
+                </div>
+                <div style={{ marginTop: 8, height: 12, borderRadius: 999, background: line, overflow: 'hidden' }}>
+                  <div style={{ width: `${Math.max(4, Math.round(row.ratio * 100))}%`, height: '100%', borderRadius: 999, background: accent }} />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>按已了结盈亏（USD）排序，条长为相对最大标的的比例</div>
+        </div>
+      </div>
+
+      <Footer sub={subColor} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
+    </div>
+  )
+}
+
+// 被指派卡：每条两腿各一条进度条（期权腿 / 股票腿），净盈亏标在行首右侧
+export const WeeklyAssignedCard: React.FC<{
+  theme: Theme
+  templateId: string
+  paper: Paper | null
+  fontFamily: string
+  personaName: string
+  brand: string
+  withWatermark: boolean
+  model: AssignedModel
+  category?: string | null
+  categorySeq?: number | null
+}> = ({ theme, templateId, paper, fontFamily, personaName, brand, withWatermark, model, category, categorySeq }) => {
+  const layout = LAYOUTS[templateId] ?? LAYOUTS.basic
+  const ink = paper ? paper.ink : theme.text
+  const subColor = paper ? paper.sub : theme.sub
+  const accent = paper ? paper.accent : theme.accent
+  const line = paper ? paper.line : theme.bgDecor
+  // 亏损色与封面一致：浅底（纸张 / 纸笺白）用深红，深色底用亮红
+  const onLight = Boolean(paper) || theme.id === 'paper'
+  const negative = onLight ? '#b42318' : '#f87171'
+  const { outerRef, innerRef, fit, topGap } = useCardFit()
+
+  const base: React.CSSProperties = {
+    width: CARD_W,
+    height: CARD_H,
+    background: paper ? paper.backdrop : theme.bg,
+    color: ink,
+    fontFamily,
+    boxSizing: 'border-box',
+    position: 'relative',
+    overflow: 'hidden',
+    flexShrink: 0,
+  }
+
+  return (
+    <div style={base}>
+      {paper ? <PaperLayers templateId={templateId} paper={paper} /> : <div style={decorStyle(theme)} />}
+      {withWatermark && <WatermarkLayer ink={ink} text={personaName} fontFamily={fontFamily} />}
+      <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+
+      <div
+        ref={outerRef}
+        style={{
+          position: 'absolute',
+          left: layout.padX,
+          right: layout.padX,
+          top: layout.bodyTop - 28,
+          bottom: layout.footerBottom + 56,
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          ref={innerRef}
+          style={{
+            width: '100%',
+            marginTop: topGap,
+            transform: `scale(${fit})`,
+            transformOrigin: 'top left',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 26,
+          }}
+        >
+          <div>
+            <span
+              style={{
+                display: 'inline-block',
+                padding: '6px 16px',
+                borderRadius: 999,
+                border: `1px solid ${accent}`,
+                background: paper ? paper.chip : theme.chip,
+                color: accent,
+                fontSize: 20,
+                fontFamily: MONO_STACK,
+                letterSpacing: 0.5,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {model.weekCode} · {model.range}
+            </span>
+            <div style={{ marginTop: 22, fontSize: 36, fontWeight: 800, lineHeight: 1.3 }}>被指派明细</div>
+            <div style={{ marginTop: 8, fontSize: 21, color: subColor }}>
+              {model.contracts} 笔 · 净盈亏合计 {model.netText}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 26 }}>
+            {model.legs.map((leg, i) => (
+              <div key={`${i}-${leg.name}`}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 25, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {leg.name}｜{leg.head}
+                  </span>
+                  {leg.netText && (
+                    <span style={{ fontFamily: MONO_STACK, fontSize: 24, fontWeight: 700, color: (leg.netValue ?? 0) >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
+                      净 {leg.netText}
+                    </span>
+                  )}
+                </div>
+                {leg.bars.map((bar) => (
+                  <div key={bar.label} style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ width: 62, fontSize: 19, color: subColor, whiteSpace: 'nowrap' }}>{bar.label}</span>
+                    <div style={{ flex: 1, minWidth: 0, height: 12, borderRadius: 999, background: line, overflow: 'hidden' }}>
+                      <div style={{ width: `${Math.max(4, Math.round(bar.ratio * 100))}%`, height: '100%', borderRadius: 999, background: bar.value >= 0 ? accent : negative }} />
+                    </div>
+                    <span style={{ minWidth: 118, textAlign: 'right', fontFamily: MONO_STACK, fontSize: 21, fontWeight: 700, color: bar.value >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
+                      {bar.text}
+                    </span>
+                  </div>
+                ))}
+                {leg.note && <div style={{ marginTop: 10, fontSize: 19, color: subColor }}>{leg.note}</div>}
+              </div>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>净盈亏 = 期权腿 + 股票腿；条长按绝对值相对最大值，红色为亏损</div>
+        </div>
+      </div>
+
+      <Footer sub={subColor} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
+    </div>
+  )
+}
+
 const CardView: React.FC<{
   spec: CardSpec
   theme: Theme
@@ -570,7 +1365,14 @@ const CardView: React.FC<{
   withWatermark?: boolean
   category?: string | null
   categorySeq?: number | null
-}> = ({ spec, theme, templateId, layout, metrics, paper, fontFamily, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq }) => {
+  // 交易复盘笔记：给到周报数据就把封面换成数据封面；封面主标只取手填值，不再回退笔记标题
+  coverModel?: CoverModel | null
+  coverTitleRaw?: string
+  // 收益标的卡（紧跟封面）：按已了结盈亏取前几个正收益标的，金额用进度条表达
+  topGainersModel?: TopGainersModel | null
+  // 被指派卡（紧跟收益标的卡）：期权腿 / 股票腿各一条进度条 + 净盈亏
+  assignedModel?: AssignedModel | null
+}> = ({ spec, theme, templateId, layout, metrics, paper, fontFamily, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq, coverModel, coverTitleRaw, topGainersModel, assignedModel }) => {
   const ink = paper ? paper.ink : theme.text
   const sub = paper ? paper.sub : theme.sub
   const accent = paper ? paper.accent : theme.accent
@@ -593,6 +1395,25 @@ const CardView: React.FC<{
   const backdrop = paper ? <PaperLayers templateId={templateId} paper={paper} /> : <div style={decorStyle(theme)} />
 
   if (spec.kind === 'cover') {
+    if (coverModel) {
+      return (
+        <WeeklyCoverCard
+          theme={theme}
+          templateId={templateId}
+          metrics={metrics}
+          paper={paper}
+          fontFamily={fontFamily}
+          personaName={personaName}
+          brand={brand}
+          title={coverTitleRaw || ''}
+          sub={coverSub}
+          withWatermark={Boolean(withWatermark)}
+          model={coverModel}
+          category={category}
+          categorySeq={categorySeq}
+        />
+      )
+    }
     return (
       <div style={base}>
         {backdrop}
@@ -609,6 +1430,59 @@ const CardView: React.FC<{
             </div>
           )}
         </div>
+        <Footer sub={sub} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
+      </div>
+    )
+  }
+
+  if (spec.kind === 'topgain') {
+    if (topGainersModel) {
+      return (
+        <WeeklyTopGainersCard
+          theme={theme}
+          templateId={templateId}
+          paper={paper}
+          fontFamily={fontFamily}
+          personaName={personaName}
+          brand={brand}
+          withWatermark={Boolean(withWatermark)}
+          model={topGainersModel}
+          category={category}
+          categorySeq={categorySeq}
+        />
+      )
+    }
+    // 卡片组只在有数据时才插入这张卡；兜底给一张空壳，避免导出时拿到空节点
+    return (
+      <div style={base}>
+        {backdrop}
+        <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
+        <Footer sub={sub} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
+      </div>
+    )
+  }
+
+  if (spec.kind === 'assigned') {
+    if (assignedModel) {
+      return (
+        <WeeklyAssignedCard
+          theme={theme}
+          templateId={templateId}
+          paper={paper}
+          fontFamily={fontFamily}
+          personaName={personaName}
+          brand={brand}
+          withWatermark={Boolean(withWatermark)}
+          model={assignedModel}
+          category={category}
+          categorySeq={categorySeq}
+        />
+      )
+    }
+    return (
+      <div style={base}>
+        {backdrop}
+        <Header accent={accent} personaName={personaName} top={layout.headerTop} padX={layout.padX} />
         <Footer sub={sub} brand={brand} category={category} categorySeq={categorySeq} bottom={layout.footerBottom} padX={layout.padX} />
       </div>
     )
@@ -748,6 +1622,12 @@ interface CardStudioProps {
   images?: PreviewImage[]
   config: CardConfig
   onConfigChange: (patch: Partial<CardConfig>) => void
+  // 交易复盘笔记传入周报数据后，封面卡渲染成数据封面（盈亏/笔数/胜率/拆分/在持）
+  coverModel?: CoverModel | null
+  // 传入后，在封面卡之后插入一张「收益标的」卡（进度条表达金额）
+  topGainersModel?: TopGainersModel | null
+  // 传入后，紧跟收益标的卡插入一张「被指派」卡（期权腿 / 股票腿进度条 + 净盈亏）
+  assignedModel?: AssignedModel | null
 }
 
 type Device = 'mobile' | 'desktop'
@@ -768,7 +1648,7 @@ export interface CardStudioHandle {
   createPublishBundle: () => Promise<void>
 }
 
-const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ personas, value, images = [], config, onConfigChange }, ref) => {
+const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ personas, value, images = [], config, onConfigChange, coverModel = null, topGainersModel = null, assignedModel = null }, ref) => {
   const [packing, setPacking] = useState(false)
   const [bundleLinks, setBundleLinks] = useState<{ dir: string; localBase: string; savedLocal: boolean; links: { name: string; url: string }[] } | null>(null)
   const [zoomCard, setZoomCard] = useState<number | null>(null)
@@ -802,11 +1682,15 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
   const cards = useMemo<CardSpec[]>(() => {
     // 封面主标优先用 cover_title（钩子），留空回退到笔记标题；两者在信息流里是独立展示位
     const list: CardSpec[] = withCover ? [{ kind: 'cover', text: coverTitle.trim() || title || '标题待填写' }] : []
+    // 收益标的卡紧跟封面（没有封面时排在最前），只在有正收益标的时出现
+    if (topGainersModel) list.push({ kind: 'topgain' })
+    // 被指派卡紧跟收益标的卡，只在本周有被指派时出现
+    if (assignedModel) list.push({ kind: 'assigned' })
     splitBody(body, capacity).forEach((text, i) => list.push({ kind: 'content', index: i, text }))
     if (withTagsCard && tags.length > 0) list.push({ kind: 'tags' })
     if (withDisclaimer) list.push({ kind: 'disclaimer' })
     return list
-  }, [withCover, coverTitle, title, body, tags, withTagsCard, withDisclaimer, capacity])
+  }, [withCover, coverTitle, title, body, tags, withTagsCard, withDisclaimer, capacity, topGainersModel, assignedModel])
 
   const cardSlides = useMemo<Slide[]>(
     () => generateCards
@@ -891,6 +1775,10 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
       withWatermark={withWatermark}
       category={pillar}
       categorySeq={pillarSeq}
+      coverModel={coverModel}
+      coverTitleRaw={coverTitle}
+      topGainersModel={topGainersModel}
+      assignedModel={assignedModel}
     />
   )
 

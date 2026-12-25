@@ -26,7 +26,7 @@ import {
 import type { InputRef } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio, { DEFAULT_CARD_CONFIG, FONTS, FONT_SCALES, TEMPLATES, normalizeCardConfig, THEMES, type CardConfig, type CardStudioHandle } from './social/CardStudio'
+import CardStudio, { DEFAULT_CARD_CONFIG, FONTS, FONT_SCALES, TEMPLATES, buildAssignedModel, buildCoverModel, buildTopGainersModel, normalizeCardConfig, THEMES, type AssignedModel, type CardConfig, type CardStudioHandle, type CoverModel, type ReviewPayload, type TopGainersModel } from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -131,6 +131,8 @@ interface TradeReviewSnapshot {
   week_end: string
   generated_at: string | null
   updated_at: string | null
+  // 冻结的周聚合数据（含 open_summary）：封面卡直接用它渲染数据封面
+  payload?: ReviewPayload
 }
 
 interface TradeReviewDefaults {
@@ -1701,6 +1703,22 @@ const SocialHub: React.FC = () => {
   }
   const editingPersona = personas.find((persona) => persona.id === postDrawer?.persona_id)
   const editorCardConfig = normalizeCardConfig(postDrawer?.card_config)
+  // 交易复盘笔记：封面卡直接渲染周报数据（盈亏 / 笔数 / 胜率 / 拆分 / 报告日在持），不再是一行大标题。
+  // 数据取该帖冻结的快照；非交易复盘或快照缺失时为 null，封面回退成原来的标题卡。
+  const coverModel = useMemo<CoverModel | null>(
+    () => (postDrawer?.note_type === 'trade_review' && reviewSnapshot?.payload ? buildCoverModel(reviewSnapshot.payload) : null),
+    [postDrawer?.note_type, reviewSnapshot],
+  )
+  // 封面之后插一张「收益标的」卡：已了结盈亏为正的标的前几名，金额用进度条表达
+  const topGainersModel = useMemo<TopGainersModel | null>(
+    () => (postDrawer?.note_type === 'trade_review' && reviewSnapshot?.payload ? buildTopGainersModel(reviewSnapshot.payload) : null),
+    [postDrawer?.note_type, reviewSnapshot],
+  )
+  // 紧跟收益标的卡插一张「被指派」卡：期权腿 / 股票腿各一条进度条 + 净盈亏（正文不再重复这段）
+  const assignedModel = useMemo<AssignedModel | null>(
+    () => (postDrawer?.note_type === 'trade_review' && reviewSnapshot?.payload ? buildAssignedModel(reviewSnapshot.payload) : null),
+    [postDrawer?.note_type, reviewSnapshot],
+  )
   const updateCardConfig = (patch: Partial<CardConfig>) => setPostDrawer((prev) => prev ? { ...prev, card_config: { ...normalizeCardConfig(prev.card_config), ...patch } } : prev)
   const editingAccount = accounts.find((account) => account.id === editingPersona?.account_id)
   const editingPlatform = platforms.find((platform) => platform.id === editingAccount?.platform_id)
@@ -2612,6 +2630,9 @@ const SocialHub: React.FC = () => {
                     images={previewImages}
                     config={editorCardConfig}
                     onConfigChange={updateCardConfig}
+                    coverModel={coverModel}
+                    topGainersModel={topGainersModel}
+                    assignedModel={assignedModel}
                   />
                 ) : (
                   <div className="editor-phone">

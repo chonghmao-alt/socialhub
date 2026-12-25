@@ -1655,19 +1655,19 @@ def _render_trade_review(
     payload: dict,
     persona: Optional[SocialPersona],
     with_disclaimer_card: bool = True,
-    open_summary: Optional[dict] = None,
 ) -> dict:
     """把上游聚合数据渲染成标题/正文/标签（纯模板，不调 LLM，避免编造数字）。
 
+    正文只留「交易思路」+ 文末分享链接：
+    盈亏 / 笔数 / 胜率 / 手续费 / 按结果拆分 / 未了结这些数字总览一律交给封面卡，
+    被指派明细交给「被指派卡」——正文会同时出现在正文卡与笔记文字里，
+    再写一遍等于同一组数字出现三次（封面卡 + 正文卡 + 文字）。
+
     风险提示与免责卡只留一处：默认由免责卡承担（免责卡渲染的就是 persona.disclaimer），
     只有该篇关掉免责卡时才把风险提示写进正文，保证始终有一处。
-
-    open_summary 为「报告日口径」的未了结汇总（见 _fetch_weekly_review_open_summary）；
-    缺省时未了结那行不输出，避免用实时口径冒充报告日口径。
     """
     closed = payload.get('closed') or {}
     totals = closed.get('totals') or {}
-    by_outcome = closed.get('by_outcome') or []
     active_now = payload.get('active_now') or []
 
     # 对外统一 USD：上游金额是人民币折算值，这里按 fx.USD_TO_CNY 统一折回美元
@@ -1683,24 +1683,14 @@ def _render_trade_review(
     week_end = payload.get('week_end') or ''
     contracts = int(totals.get('contracts') or 0)
     pnl_usd = _usd(totals.get('pnl_cny'))
-    fees_usd = _usd(totals.get('fees_cny'))
-    wins = int(totals.get('wins') or 0)
-    losses = int(totals.get('losses') or 0)
 
-    # 未了结：报告日口径（与复盘分享页一致）。不用实时 active_now——同一天生成多周会得到同一个数字。
-    summary = open_summary or {}
-    active_n = int(summary.get('contracts') or 0)
-    active_premium = _usd(summary.get('premium_cny'))
-
-    # 周标签：ISO 周号 + 日期区间，如 26-51W（12/14–12/20）；首屏图卡用
-    week_label = ''
+    # ISO 周号，如 26-51W；标题用（日期区间在封面卡上）
     week_code = ''
     try:
         iso_year, iso_week, _ = date.fromisoformat(week_start).isocalendar()
         week_code = f"{iso_year % 100}-{iso_week}W"
-        week_label = f"{week_code}（{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}）"
     except ValueError:
-        week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
+        week_code = ''
 
     # 数据截至日：上游生成时间（无则今天）。
     # 「本周是否结束」按报告周最后一个交易日（周五）判断，而不是自然周是否过完：
@@ -1708,7 +1698,6 @@ def _render_trade_review(
     # 周五当天生成也视为已结束——否则会把已经收官的周写成「尚未结束」。
     # 已知近似：没有节假日日历，周五盘中生成时同样按「已结束」处理。
     as_of = _as_of_date(payload)
-    as_of_md = f"{as_of.month}/{as_of.day}" if as_of else ''
     week_end_date = _iso_date(week_end)
     last_trading_day = week_end_date - timedelta(days=2) if week_end_date else None  # week_end 为周日 → 周五
     week_unfinished = bool(as_of and last_trading_day and as_of < last_trading_day)
@@ -1734,73 +1723,8 @@ def _render_trade_review(
             return num * hkd / usd_rate if hkd > 0 else 0.0
         return 0.0
 
-    # --- 第 1 页：周标签 + 已了结合计 + 胜负 + 按结果拆解（同一笔钱的总分关系，放一页） ---
-    week_float = _usd(totals.get('stock_float_cny'))
-    total_note = f"（已含手续费 {_money_plain(fees_usd)}"
-    if week_float:
-        total_note += f"；含未平股票腿浮盈亏 {_money(week_float)}"
-    total_note += '）'
-    win_rate = float(totals.get('win_rate') or 0) * 100
-    win_rate_text = f"{win_rate:.1f}".rstrip('0').rstrip('.') + '%'
-    lines = [week_label]
-    if week_unfinished and as_of_md:
-        lines.append(f"数据截至 {as_of_md}，本周尚未结束。")
-    lines += [
-        '',
-        f"当周了结 {contracts} 笔，合计 {_money(pnl_usd)}{total_note}。",
-        f"胜 {wins} 笔，负 {losses} 笔，胜率 {win_rate_text}。",
-        '',
-        '拆开看：',
-    ]
-    for row in by_outcome:
-        label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
-        lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(_usd(row.get('pnl_cny')))}")
-
-    # 被指派明细（名称/方向/股数/行权价/金额；不含成本价与现价）：真正的风险敞口，值得单独交代。
-    # 期权腿 + 股票腿 + 净盈亏三段给全，读者才能和上面「被指派 N 笔」那行对上账（与复盘页三列一致）。
-    stock_legs = payload.get('assigned_stocks') or []
-    if stock_legs:
-        lines += ['', '被指派明细：']
-        for row in stock_legs:
-            name = row.get('name') or '其他'
-            shares = int(row.get('shares') or 0)
-            # 卖 PUT / 买 CALL 被指派 = 买入股票；卖 CALL / 买 PUT 被指派 = 卖出股票
-            action = '买入' if row.get('direction') == 'buy' else '卖出'
-            strike = row.get('strike')
-            strike_note = f"（行权价 {_strike_text(strike)}）" if strike is not None else ''
-            head = f"· {name}：被指派{action} {shares:,} 股{strike_note}"
-            if row.get('option_pnl_cny') is not None:
-                opt_usd = _usd(row.get('option_pnl_cny'))
-                head += f"，期权腿 {_money(opt_usd)}"
-            else:
-                opt_usd = 0.0
-            if row.get('stock_leg_closed'):
-                stock_usd = _usd(row.get('stock_pnl_cny'))
-                lines.append(f"{head}、股票腿 {_money(stock_usd)}，净 {_money(opt_usd + stock_usd)}")
-            elif row.get('estimated'):
-                stock_usd = _usd(row.get('stock_pnl_cny'))
-                lines.append(
-                    f"{head}、股票腿浮盈亏 {_money(stock_usd)}（按了结日收盘价估算），"
-                    f"净 {_money(opt_usd + stock_usd)}"
-                )
-            else:
-                lines.append(f"{head}，股票腿还没平，浮盈亏暂无行情可估")
-
-    # --- 第 2 页：仓位与交易思路（全部数据驱动，不调 LLM） ---
-    report_md = f"{week_end_date.month}/{week_end_date.day}" if week_end_date else ''
-    if open_summary is not None and report_md:
-        open_line = f"截至 {report_md} 未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。"
-    elif open_summary is not None:
-        open_line = f"未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。"
-    else:
-        open_line = '当周未了结明细见文末链接。'
-    lines += [
-        '---',
-        '',
-        open_line,
-        '',
-        '交易思路：',
-    ]
+    # --- 正文：只留交易思路（数字总览一律交给封面卡） ---
+    lines = ['交易思路：']
 
     activity = payload.get('week_activity') or {}
     us_events = payload.get('us_events') or []
@@ -1910,6 +1834,9 @@ def _render_trade_review(
 
     lines += ideas
 
+    # 被指派明细不进正文：改由图卡组的「被指派卡」用进度条表达（期权腿 / 股票腿 / 净），
+    # 正文再写一遍会与卡片重复三次（卡片 + 正文卡 + 笔记文字）。
+
     # 复盘分享页链接（可选）：完整逐笔明细 + 更详细的复盘与下周思路
     share_link = ''
     if WEEKLY_REVIEW_SHARE_KEY and week_start:
@@ -1957,7 +1884,12 @@ async def preview_trade_review(payload: TradeReviewIn, db: Session = Depends(get
     open_summary = await _fetch_weekly_review_open_summary(payload.week_start)
     return {
         'success': True,
-        'data': {'payload': data, 'draft': _render_trade_review(data, persona, open_summary=open_summary)},
+        'data': {
+            'payload': data,
+            'draft': _render_trade_review(data, persona),
+            # 报告日口径的未了结汇总：封面卡要显示「截至 X 未了结 N 笔」，正文不再复述
+            'open_summary': open_summary,
+        },
     }
 
 
@@ -1977,7 +1909,6 @@ async def apply_trade_review(post_id: int, payload: TradeReviewIn, db: Session =
         card_cfg = {}
     draft = _render_trade_review(
         data, persona, with_disclaimer_card=card_cfg.get('with_disclaimer', True) is not False,
-        open_summary=open_summary,
     )
 
     review = db.query(SocialTradeReview).filter_by(post_id=post.id).first()
@@ -1986,7 +1917,11 @@ async def apply_trade_review(post_id: int, payload: TradeReviewIn, db: Session =
         db.add(review)
     review.week_start = date.fromisoformat(data['week_start'])
     review.week_end = date.fromisoformat(data['week_end'])
-    review.payload = json.dumps(data, ensure_ascii=False)
+    # 快照里额外冻结「报告日口径」的在持汇总：封面要显示「截至 X 未了结 N 笔」，
+    # 而聚合端点只有实时 active_now；跟着快照一起存，打开编辑器时不必再打上游。
+    snapshot = dict(data)
+    snapshot['open_summary'] = open_summary
+    review.payload = json.dumps(snapshot, ensure_ascii=False)
     review.source_url = WEEKLY_REVIEW_URL
     review.generated_at = (
         datetime.fromisoformat(data['generated_at']) if data.get('generated_at') else None
@@ -2012,7 +1947,22 @@ async def get_trade_review(post_id: int, db: Session = Depends(get_db)):
     review = db.query(SocialTradeReview).filter_by(post_id=post_id).first()
     if not review:
         raise HTTPException(404, '该帖子还没有交易复盘快照')
-    return {'success': True, 'data': review.to_dict()}
+    data = review.to_dict()
+    payload = data.get('payload') or {}
+    # 旧快照没有 open_summary（封面缺「截至 X 未了结」一行）：补拉一次并回写，之后不再打上游
+    if isinstance(payload, dict) and 'open_summary' not in payload and review.week_start:
+        try:
+            open_summary = await _fetch_weekly_review_open_summary(review.week_start)
+        except HTTPException:
+            # 上游不可达不阻断编辑器：封面只是少一行在持，正文与快照照常可读
+            open_summary = None
+        if open_summary is not None:
+            payload['open_summary'] = open_summary
+            review.payload = json.dumps(payload, ensure_ascii=False)
+            db.commit()
+            db.refresh(review)
+            data = review.to_dict()
+    return {'success': True, 'data': data}
 
 
 class TradeDefaultIn(BaseModel):
