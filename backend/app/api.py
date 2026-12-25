@@ -1472,6 +1472,36 @@ async def _fetch_weekly_review(week_start: date) -> dict:
         raise HTTPException(502, '周复盘数据源返回非 JSON') from exc
 
 
+async def _fetch_weekly_review_open_summary(week_start: date) -> dict:
+    """拉取「报告日口径」的未了结汇总（只取 open_summary，不取逐笔明细）。
+
+    与复盘分享页同源：页面的在持 = 截至报告日（报告周最后一天）已开仓且未了结，
+    不随生成时间漂移。聚合端点只有实时 active_now，同一天生成多周会得到同一个数字，
+    因此这里额外取一次 details 的汇总（逐笔明细不进快照，也不进正文）。
+    """
+    if not WEEKLY_REVIEW_URL or not WEEKLY_REVIEW_TOKEN:
+        raise HTTPException(503, '未配置 SOCIAL_WEEKLY_REVIEW_URL / SOCIAL_WEEKLY_REVIEW_TOKEN')
+    import httpx
+
+    url = WEEKLY_REVIEW_URL.rstrip('/') + '/details'
+    try:
+        async with httpx.AsyncClient(timeout=WEEKLY_REVIEW_TIMEOUT) as client:
+            response = await client.get(
+                url,
+                params={'week_start': week_start.isoformat()},
+                headers={'Authorization': f'Bearer {WEEKLY_REVIEW_TOKEN}'},
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f'周复盘在持汇总不可达: {exc}') from exc
+    if response.status_code != 200:
+        raise HTTPException(502, f'周复盘在持汇总返回 HTTP {response.status_code}')
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise HTTPException(502, '周复盘在持汇总返回非 JSON') from exc
+    return body.get('open_summary') or {}
+
+
 def _usd_rate(payload: dict) -> float:
     """上游 fx 里的 USD→CNY 汇率；缺失或非法直接报错，不编造数字。"""
     fx = payload.get('fx') or {}
@@ -1503,6 +1533,12 @@ def _money_short(value: float) -> str:
     return f"{sign}${abs(value):,.0f}"
 
 
+def _money_compact(value: float) -> str:
+    """标题超长时的兜底金额：+$2,672 → +$2.7k（保住「复盘/周中」字样）。"""
+    sign = '+' if value >= 0 else '-'
+    return f"{sign}${abs(value) / 1000:.1f}k"
+
+
 def _strike_text(value) -> str:
     """行权价展示：去掉无意义尾零（400.0 → 400，62.5 → 62.5）。"""
     try:
@@ -1519,19 +1555,6 @@ def _pct_text(value) -> str:
     except (TypeError, ValueError):
         return str(value)
     return f"{num:+.1f}%"
-
-
-def _tier_text(value) -> str:
-    """分位/IV rank 档位：<25 低位、25~75 中位、>=75 高位（阈值固定，不做主观判断）。"""
-    try:
-        num = float(value)
-    except (TypeError, ValueError):
-        return ''
-    if num < 25:
-        return '低位'
-    if num < 75:
-        return '中位'
-    return '高位'
 
 
 def _md_text(value) -> str:
@@ -1595,15 +1618,6 @@ def _weekly_review_short_code(week_start: str, share_key: str) -> str:
     return base64.b32encode(digest[:5]).decode('ascii').rstrip('=')
 
 
-def _iv_hv_verdict(ratio: float) -> str:
-    """IV/HV 固定阈值解读：<0.9 定价偏低 / 0.9~1.1 持平 / >1.1 定价偏高。"""
-    if ratio < 0.9:
-        return '期权定价低于已实现波动，卖方收租的定价补偿偏薄'
-    if ratio > 1.1:
-        return '期权定价高于已实现波动，卖方收租有一定溢价'
-    return '期权定价与已实现波动大致持平'
-
-
 EVENT_SHORT_PREFIXES = ('美国', '季调后')
 EVENT_CALIBER_SUFFIXES = ('月率', '年率', '季率', '周度变动', '初值', '终值', '总数年化')
 
@@ -1641,11 +1655,15 @@ def _render_trade_review(
     payload: dict,
     persona: Optional[SocialPersona],
     with_disclaimer_card: bool = True,
+    open_summary: Optional[dict] = None,
 ) -> dict:
     """把上游聚合数据渲染成标题/正文/标签（纯模板，不调 LLM，避免编造数字）。
 
     风险提示与免责卡只留一处：默认由免责卡承担（免责卡渲染的就是 persona.disclaimer），
     只有该篇关掉免责卡时才把风险提示写进正文，保证始终有一处。
+
+    open_summary 为「报告日口径」的未了结汇总（见 _fetch_weekly_review_open_summary）；
+    缺省时未了结那行不输出，避免用实时口径冒充报告日口径。
     """
     closed = payload.get('closed') or {}
     totals = closed.get('totals') or {}
@@ -1669,9 +1687,10 @@ def _render_trade_review(
     wins = int(totals.get('wins') or 0)
     losses = int(totals.get('losses') or 0)
 
-    # 正文统一用「笔数」口径：未了结只给笔数 + 权利金金额（美元合计），不出现张数
-    active_n = sum(int(row.get('n') or 0) for row in active_now)
-    active_premium = _usd(sum(float(row.get('premium_cny') or 0) for row in active_now))
+    # 未了结：报告日口径（与复盘分享页一致）。不用实时 active_now——同一天生成多周会得到同一个数字。
+    summary = open_summary or {}
+    active_n = int(summary.get('contracts') or 0)
+    active_premium = _usd(summary.get('premium_cny'))
 
     # 周标签：ISO 周号 + 日期区间，如 26-51W（12/14–12/20）；首屏图卡用
     week_label = ''
@@ -1723,7 +1742,7 @@ def _render_trade_review(
         lines.append(f"数据截至 {as_of_md}，本周尚未结束。")
     lines += [
         '',
-        f"本周了结 {contracts} 笔，合计 {_money(pnl_usd)}{total_note}。",
+        f"当周了结 {contracts} 笔，合计 {_money(pnl_usd)}{total_note}。",
         f"胜 {wins} 笔，负 {losses} 笔，胜率 {win_rate_text}。",
         '',
         '拆开看：',
@@ -1732,33 +1751,44 @@ def _render_trade_review(
         label = OUTCOME_LABELS.get(row.get('outcome'), row.get('outcome') or '其他')
         lines.append(f"· {label} {int(row.get('contracts') or 0)} 笔：{_money(_usd(row.get('pnl_cny')))}")
 
-    # 被指派股票腿盈亏（名称/方向/股数/行权价/金额；不含成本价与现价）：真正的风险敞口，值得单独交代
+    # 被指派明细（名称/方向/股数/行权价/金额；不含成本价与现价）：真正的风险敞口，值得单独交代。
+    # 期权腿 + 股票腿 + 净盈亏三段给全，读者才能和上面「被指派 N 笔」那行对上账（与复盘页三列一致）。
     stock_legs = payload.get('assigned_stocks') or []
     if stock_legs:
-        lines += ['', '被指派的股票腿：']
+        lines += ['', '被指派明细：']
         for row in stock_legs:
             name = row.get('name') or '其他'
             shares = int(row.get('shares') or 0)
-            leg_pnl = _usd(row.get('stock_pnl_cny'))
             # 卖 PUT / 买 CALL 被指派 = 买入股票；卖 CALL / 买 PUT 被指派 = 卖出股票
             action = '买入' if row.get('direction') == 'buy' else '卖出'
             strike = row.get('strike')
             strike_note = f"（行权价 {_strike_text(strike)}）" if strike is not None else ''
+            head = f"· {name}：被指派{action} {shares:,} 股{strike_note}"
+            if row.get('option_pnl_cny') is not None:
+                opt_usd = _usd(row.get('option_pnl_cny'))
+                head += f"，期权腿 {_money(opt_usd)}"
+            else:
+                opt_usd = 0.0
             if row.get('stock_leg_closed'):
-                lines.append(f"· {name}：被指派{action} {shares:,} 股{strike_note}，股票已平仓 {_money(leg_pnl)}")
+                stock_usd = _usd(row.get('stock_pnl_cny'))
+                lines.append(f"{head}、股票腿 {_money(stock_usd)}，净 {_money(opt_usd + stock_usd)}")
             elif row.get('estimated'):
+                stock_usd = _usd(row.get('stock_pnl_cny'))
                 lines.append(
-                    f"· {name}：被指派{action} {shares:,} 股{strike_note}，股票浮盈亏 {_money(leg_pnl)}"
-                    '（按了结日收盘价估算）'
+                    f"{head}、股票腿浮盈亏 {_money(stock_usd)}（按了结日收盘价估算），"
+                    f"净 {_money(opt_usd + stock_usd)}"
                 )
             else:
-                lines.append(
-                    f"· {name}：被指派{action} {shares:,} 股{strike_note}，股票还没平，浮盈亏暂无行情可估"
-                )
+                lines.append(f"{head}，股票腿还没平，浮盈亏暂无行情可估")
 
     # --- 第 2 页：仓位与交易思路（全部数据驱动，不调 LLM） ---
-    open_line = f"截至 {as_of_md} 未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。" if as_of_md \
-        else f"未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。"
+    report_md = f"{week_end_date.month}/{week_end_date.day}" if week_end_date else ''
+    if open_summary is not None and report_md:
+        open_line = f"截至 {report_md} 未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。"
+    elif open_summary is not None:
+        open_line = f"未了结 {active_n} 笔，权利金 {_money_plain(active_premium)}。"
+    else:
+        open_line = '当周未了结明细见文末链接。'
     lines += [
         '---',
         '',
@@ -1784,14 +1814,14 @@ def _render_trade_review(
         main_label, main_short, main_n = ranked[0]
         if main_n / opened_total >= 0.6:
             ideas.append(
-                f"{len(ideas) + 1}）操作：以{main_label}为主，本周新开仓 {opened_total} 笔，"
+                f"{len(ideas) + 1}）操作：以{main_label}为主，当周新开仓 {opened_total} 笔，"
                 f"其中 {main_short} {main_n} 笔（{_share_pct(main_n, opened_total)}）。"
             )
         else:
             parts = '、'.join(
                 f"{short} {n} 笔（{_share_pct(n, opened_total)}）" for _label, short, n in ranked if n > 0
             )
-            ideas.append(f"{len(ideas) + 1}）操作：本周新开仓 {opened_total} 笔，结构较分散：{parts}。")
+            ideas.append(f"{len(ideas) + 1}）操作：当周新开仓 {opened_total} 笔，结构较分散：{parts}。")
 
     # 2）裸卖敞口：真实存续的上行风险，不能只靠「以 CSP 为主」盖过去
     naked_open = activity.get('naked_open') or []
@@ -1831,10 +1861,10 @@ def _render_trade_review(
             )
         ideas.append(seg)
 
-    # 4）市场：本周事件 → 接下来事件 → 当前波动 → 趋势，合成一条（完整解读与明细留给复盘页）
+    # 4）市场：只留当周变化项（事件 + SPY 幅度）与接下来的事件。
+    # 波动/趋势是实时快照，同一天生成多周会逐字重复，整句交给文末链接的复盘页。
     outlook = payload.get('next_week_outlook') or {}
     next_events = outlook.get('events') or []
-    indices = outlook.get('indices') or []
     market_clauses = []
 
     past = []
@@ -1843,7 +1873,7 @@ def _render_trade_review(
     if past_names:
         joined = '、'.join(past_names)
         # 西文缩写结尾时补空格，避免「PPI落地」粘在一起
-        past.append(f"本周{joined}{' ' if joined[-1].isascii() else ''}落地")
+        past.append(f"当周{joined}{' ' if joined[-1].isascii() else ''}落地")
     market = payload.get('week_market') or {}
     max_drop = market.get('spy_max_drop')
     if max_drop is not None:
@@ -1854,7 +1884,9 @@ def _render_trade_review(
             note = '有小幅回撤'
         else:
             note = '出现明显回撤'
-        past.append(f"整周 SPY 最大单日跌幅 {drop:.1f}%（{note}）")
+        # 周未结束时不能写「整周」，否则把阶段数据说成整周统计
+        span = '截至目前' if week_unfinished else '整周'
+        past.append(f"{span} SPY 最大单日跌幅 {drop:.1f}%（{note}）")
     if past:
         market_clauses.append('，'.join(past))
 
@@ -1868,45 +1900,8 @@ def _render_trade_review(
     if upcoming:
         market_clauses.append('接下来 ' + '、'.join(upcoming))
 
-    # 波动只取 SPY（QQQ 与逐项指标留给复盘页），保留档位与 IV/HV 解读
-    spy = indices[0] if indices else None
-    if spy and spy.get('iv') is not None:
-        seg = f"当前 SPY 隐含波动率 {float(spy['iv']):.1f}%"
-        tier = _tier_text(spy.get('iv_rank')) if spy.get('iv_rank') is not None else ''
-        if tier:
-            seg += f"（近一年{tier}）"
-        ratio = spy.get('iv_hv_ratio')
-        if ratio is not None:
-            seg += f"，IV/HV {float(ratio):.2f}，{_iv_hv_verdict(float(ratio))}"
-        market_clauses.append(seg)
-
-    # 同一趋势标签的标的合并表述，不给 5/20 日涨跌（留给复盘页）
-    trend_groups: dict = {}
-    for idx in indices[:2]:
-        trend = idx.get('trend')
-        if trend:
-            trend_groups.setdefault(trend, []).append(idx.get('name') or '')
-    if trend_groups:
-        segs = [
-            f"{'、'.join(names)} {'均' if len(names) > 1 else ''}{trend}"
-            for trend, names in trend_groups.items()
-        ]
-        market_clauses.append('日K口径 ' + '；'.join(segs))
-
     if market_clauses:
-        stamps = []
-        vol_as_of = spy.get('as_of') if spy else None
-        if vol_as_of:
-            stamps.append(f"波动数据截至 {_md_text(vol_as_of)}")
-        price_as_of = next(
-            (i.get('price_as_of') or i.get('as_of') for i in indices[:2]
-             if i.get('price_as_of') or i.get('as_of')),
-            None,
-        )
-        if price_as_of:
-            stamps.append(f"趋势截至 {_md_text(price_as_of)} 收盘")
-        head = '市场' + (f"（{'，'.join(stamps)}）" if stamps else '')
-        ideas.append(f"{len(ideas) + 1}）{head}：{'；'.join(market_clauses)}。")
+        ideas.append(f"{len(ideas) + 1}）市场：{'；'.join(market_clauses)}。")
 
     lines += ideas
 
@@ -1926,16 +1921,18 @@ def _render_trade_review(
             '风险提示：' + (((persona.disclaimer or '').strip() if persona else '') or DEFAULT_RISK_NOTE),
         ]
 
-    # 标题：写明具体周号 + 带货币符号的金额；小红书标题 20 字上限，超了先去掉「复盘」。
+    # 标题：写明具体周号 + 带货币符号的金额；小红书标题 20 字上限。
     # 周未结束时用「周中」而非「复盘」，避免把阶段数据说成整周收官。
+    # 超长时先压缩金额（+$2,672 → +$2.7k）保住「复盘/周中」，实在放不下才去掉。
     amount = _money_short(pnl_usd)
+    amount_compact = _money_compact(pnl_usd)
     label = '周中' if week_unfinished else '复盘'
-    if week_code:
-        title = f"{week_code}{label}｜{contracts}笔了结{amount}"
-        if len(title) > 20:
-            title = f"{week_code}｜{contracts}笔了结{amount}"
-    else:
-        title = f"周{label}｜{contracts}笔了结{amount}"
+    prefix = week_code or '周'
+    title = f"{prefix}{label}｜{contracts}笔了结{amount}"
+    if len(title) > 20:
+        title = f"{prefix}{label}｜{contracts}笔了结{amount_compact}"
+    if len(title) > 20:
+        title = f"{prefix}｜{contracts}笔了结{amount_compact}"
 
     # 标签按实际涉及的市场生成：本周了结 + 当前在持都没有港股/美股时，不挂对应标签
     markets = {(row.get('market') or '').upper() for row in (closed.get('by_market') or [])}
@@ -1952,7 +1949,11 @@ async def preview_trade_review(payload: TradeReviewIn, db: Session = Depends(get
     """只拉取 + 渲染，不落库，用于挑周和确认口径。"""
     persona = db.query(SocialPersona).get(payload.persona_id) if payload.persona_id else None
     data = await _fetch_weekly_review(payload.week_start)
-    return {'success': True, 'data': {'payload': data, 'draft': _render_trade_review(data, persona)}}
+    open_summary = await _fetch_weekly_review_open_summary(payload.week_start)
+    return {
+        'success': True,
+        'data': {'payload': data, 'draft': _render_trade_review(data, persona, open_summary=open_summary)},
+    }
 
 
 @router.post("/posts/{post_id}/trade-review", dependencies=[Depends(require_admin)])
@@ -1963,6 +1964,7 @@ async def apply_trade_review(post_id: int, payload: TradeReviewIn, db: Session =
         raise HTTPException(404, '帖子不存在')
     persona = db.query(SocialPersona).get(post.persona_id)
     data = await _fetch_weekly_review(payload.week_start)
+    open_summary = await _fetch_weekly_review_open_summary(payload.week_start)
     # 该篇关掉免责卡时才把风险提示写进正文，避免与免责卡重复
     try:
         card_cfg = json.loads(post.card_config) if post.card_config else {}
@@ -1970,6 +1972,7 @@ async def apply_trade_review(post_id: int, payload: TradeReviewIn, db: Session =
         card_cfg = {}
     draft = _render_trade_review(
         data, persona, with_disclaimer_card=card_cfg.get('with_disclaimer', True) is not False,
+        open_summary=open_summary,
     )
 
     review = db.query(SocialTradeReview).filter_by(post_id=post.id).first()
