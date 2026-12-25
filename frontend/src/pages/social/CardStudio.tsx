@@ -802,8 +802,8 @@ export const buildTopGainersModel = (payload: ReviewPayload, limit = MAX_TOP_GAI
 }
 
 // ==================== 被指派卡（紧跟收益标的卡） ====================
-// 每条被指派两腿各一条进度条：期权腿 / 股票腿，条长按绝对值相对全场最大值，颜色按正负；
-// 净盈亏 = 两腿之和，标在行首右侧。股票腿未平且无行情时不画条，只给一句说明。
+// 每条被指派两腿各一条中轴条：0 在轨道正中，盈利向右、亏损向左，两侧共用同一个 maxAbs
+// （对称分配，跨标的可比）；净盈亏 = 两腿之和，标在行首右侧。股票腿未平且无行情时不画条，只给一句说明。
 
 export interface AssignedLegBar {
   label: string
@@ -826,6 +826,7 @@ export interface AssignedModel {
   range: string
   legs: AssignedLegModel[]
   netText: string
+  netValue: number
   contracts: number
 }
 
@@ -878,11 +879,13 @@ export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null
   }))
 
   const nets = legs.filter((leg) => leg.netValue !== null).map((leg) => leg.netValue as number)
+  const netValue = nets.reduce((sum, value) => sum + value, 0)
   return {
     weekCode: coverIsoWeekCode(payload.week_start || ''),
     range: `${coverMonthDay(payload.week_start || '')}–${coverMonthDay(payload.week_end || '')}`,
     legs,
-    netText: coverMoney(nets.reduce((sum, value) => sum + value, 0)),
+    netText: coverMoney(netValue),
+    netValue,
     contracts: legs.length,
   }
 }
@@ -1224,7 +1227,7 @@ export const WeeklyTopGainersCard: React.FC<{
   )
 }
 
-// 被指派卡：每条两腿各一条进度条（期权腿 / 股票腿），净盈亏标在行首右侧
+// 被指派卡：每条两腿各一条中轴条（0 在正中，盈利向右 / 亏损向左），净盈亏标在行首右侧
 export const WeeklyAssignedCard: React.FC<{
   theme: Theme
   templateId: string
@@ -1306,8 +1309,20 @@ export const WeeklyAssignedCard: React.FC<{
               {model.weekCode} · {model.range}
             </span>
             <div style={{ marginTop: 22, fontSize: 36, fontWeight: 800, lineHeight: 1.3 }}>被指派明细</div>
-            <div style={{ marginTop: 8, fontSize: 21, color: subColor }}>
-              {model.contracts} 笔 · 净盈亏合计 {model.netText}
+            <div style={{ marginTop: 8, fontSize: 21, color: subColor }}>{model.contracts} 笔被指派</div>
+            <div style={{ marginTop: 16, display: 'flex', alignItems: 'baseline', gap: 12 }}>
+              <span style={{ fontSize: 21, color: subColor, whiteSpace: 'nowrap' }}>净盈亏合计</span>
+              <span
+                style={{
+                  fontFamily: MONO_STACK,
+                  fontSize: 32,
+                  fontWeight: 800,
+                  color: model.netValue >= 0 ? accent : negative,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {model.netText}
+              </span>
             </div>
           </div>
 
@@ -1324,23 +1339,39 @@ export const WeeklyAssignedCard: React.FC<{
                     </span>
                   )}
                 </div>
-                {leg.bars.map((bar) => (
-                  <div key={bar.label} style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{ width: 62, fontSize: 19, color: subColor, whiteSpace: 'nowrap' }}>{bar.label}</span>
-                    <div style={{ flex: 1, minWidth: 0, height: 12, borderRadius: 999, background: line, overflow: 'hidden' }}>
-                      <div style={{ width: `${Math.max(4, Math.round(bar.ratio * 100))}%`, height: '100%', borderRadius: 999, background: bar.value >= 0 ? accent : negative }} />
+                {leg.bars.map((bar) => {
+                  const positive = bar.value >= 0
+                  // 中轴条：0 在轨道正中，两侧各按同一个 maxAbs 对称分配（ratio=1 时正好占满半条轨道）
+                  const width = `${Math.max(1.5, Math.round(bar.ratio * 50 * 10) / 10)}%`
+                  return (
+                    <div key={bar.label} style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span style={{ width: 62, fontSize: 19, color: subColor, whiteSpace: 'nowrap' }}>{bar.label}</span>
+                      <div style={{ position: 'relative', flex: 1, minWidth: 0, height: 12, borderRadius: 999, background: line, overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            bottom: 0,
+                            width,
+                            background: positive ? accent : negative,
+                            borderRadius: positive ? '0 999px 999px 0' : '999px 0 0 999px',
+                            ...(positive ? { left: '50%' } : { right: '50%' }),
+                          }}
+                        />
+                        <div style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 2, marginLeft: -1, background: subColor, opacity: 0.55 }} />
+                      </div>
+                      <span style={{ minWidth: 118, textAlign: 'right', fontFamily: MONO_STACK, fontSize: 21, fontWeight: 700, color: positive ? accent : negative, whiteSpace: 'nowrap' }}>
+                        {bar.text}
+                      </span>
                     </div>
-                    <span style={{ minWidth: 118, textAlign: 'right', fontFamily: MONO_STACK, fontSize: 21, fontWeight: 700, color: bar.value >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
-                      {bar.text}
-                    </span>
-                  </div>
-                ))}
+                  )
+                })}
                 {leg.note && <div style={{ marginTop: 10, fontSize: 19, color: subColor }}>{leg.note}</div>}
               </div>
             ))}
           </div>
 
-          <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>净盈亏 = 期权腿 + 股票腿；条长按绝对值相对最大值，红色为亏损</div>
+          <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>净盈亏 = 期权腿 + 股票腿；中轴为 0，向右为盈利、向左为亏损，条长按绝对值相对最大值</div>
         </div>
       </div>
 
