@@ -612,6 +612,8 @@ export interface ReviewPayload {
   week_activity?: { opened_contracts?: number; csp?: number; cc?: number; naked_call?: number }
   // 后端生成周数据时把「报告日口径」的在持汇总一起冻结进快照，封面才有「截至 X 未了结 N 笔」
   open_summary?: ReviewOpenSummary
+  // 复盘分享页链接（后端按周一日期算出的短链）：正文末尾那份供用户长按复制，封面那份只是让截图/转发时入口不丢
+  share_link?: string
   // 当周被指派的股票腿（期权腿 / 股票腿 / 净），供「被指派卡」渲染
   assigned_stocks?: ReviewAssignedRow[]
 }
@@ -627,6 +629,7 @@ export interface CoverModel {
   outcomes: { label: string; contracts: number; pnl: number; pnlText: string }[]
   openLine: string
   asOfNote: string
+  shareLink: string
 }
 
 // outcome 枚举 -> 中文表述：与后端 OUTCOME_LABELS、复盘分享页保持同一套词
@@ -745,6 +748,8 @@ export const buildCoverModel = (payload: ReviewPayload, openSummary?: ReviewOpen
     outcomes,
     openLine,
     asOfNote: unfinished ? `数据截至 ${asOf.format('M/D')}，本周尚未结束` : '',
+    // 封面只放裸域名 + 短码：图片里的链接点不了也复制不了，去掉协议头省一半字符、手输更省事
+    shareLink: (payload.share_link || '').trim().replace(/^https?:\/\//i, ''),
   }
 }
 
@@ -1104,6 +1109,15 @@ export const WeeklyCoverCard: React.FC<{
               </div>
             )}
           </div>
+
+          {/* 分享入口：图片里的链接点不了也复制不了，只是让截图 / 单独转发时入口不丢；
+              真正能长按复制的是正文末尾那份，所以两处都要有 */}
+          {model.shareLink && (
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', fontSize: 19, lineHeight: 1.5 }}>
+              <span style={{ color: subColor, whiteSpace: 'nowrap' }}>完整明细</span>
+              <span style={{ fontFamily: MONO_STACK, color: ink, wordBreak: 'break-all' }}>{model.shareLink}</span>
+            </div>
+          )}
         </div>
       </div>
 

@@ -1618,6 +1618,22 @@ def _weekly_review_short_code(week_start: str, share_key: str) -> str:
     return base64.b32encode(digest[:5]).decode('ascii').rstrip('=')
 
 
+def _weekly_review_share_link(week_start: str) -> str:
+    """复盘分享页链接：短链优先（/w/<code>），未配密钥时回退长链，都没配则空串。
+
+    同一份结果两处消费：正文末尾（用户能长按复制，是唯一有效路径）与快照里的
+    share_link（封面卡渲染——图片里的链接点不了也复制不了，只是让截图/单独转发
+    时入口不丢）。week_start 必须是已对齐到周一的日期，短码才与分享端点一致。
+    """
+    if not week_start:
+        return ''
+    if WEEKLY_REVIEW_SHARE_KEY:
+        return f"{WEEKLY_REVIEW_SHORT_BASE.rstrip('/')}/{_weekly_review_short_code(week_start, WEEKLY_REVIEW_SHARE_KEY)}"
+    if WEEKLY_REVIEW_SHARE_URL:
+        return f"{WEEKLY_REVIEW_SHARE_URL.rstrip('/')}?week={week_start}"
+    return ''
+
+
 EVENT_SHORT_PREFIXES = ('美国', '季调后')
 EVENT_CALIBER_SUFFIXES = ('月率', '年率', '季率', '周度变动', '初值', '终值', '总数年化')
 
@@ -1838,11 +1854,7 @@ def _render_trade_review(
     # 正文再写一遍会与卡片重复三次（卡片 + 正文卡 + 笔记文字）。
 
     # 复盘分享页链接（可选）：完整逐笔明细 + 更详细的复盘与下周思路
-    share_link = ''
-    if WEEKLY_REVIEW_SHARE_KEY and week_start:
-        share_link = f"{WEEKLY_REVIEW_SHORT_BASE.rstrip('/')}/{_weekly_review_short_code(week_start, WEEKLY_REVIEW_SHARE_KEY)}"
-    elif WEEKLY_REVIEW_SHARE_URL and week_start:
-        share_link = f"{WEEKLY_REVIEW_SHARE_URL.rstrip('/')}?week={week_start}"
+    share_link = _weekly_review_share_link(week_start)
     if share_link:
         lines += ['', f'完整交易明细与复盘：{share_link}']
 
@@ -1921,6 +1933,9 @@ async def apply_trade_review(post_id: int, payload: TradeReviewIn, db: Session =
     # 而聚合端点只有实时 active_now；跟着快照一起存，打开编辑器时不必再打上游。
     snapshot = dict(data)
     snapshot['open_summary'] = open_summary
+    # 分享链接一起冻结：封面卡要显示它（图片里的链接点不了也复制不了，
+    # 只是让截图/单独转发时入口不丢；正文末尾那份才是用户能长按复制的）
+    snapshot['share_link'] = _weekly_review_share_link(data.get('week_start') or '')
     review.payload = json.dumps(snapshot, ensure_ascii=False)
     review.source_url = WEEKLY_REVIEW_URL
     review.generated_at = (
@@ -1958,6 +1973,15 @@ async def get_trade_review(post_id: int, db: Session = Depends(get_db)):
             open_summary = None
         if open_summary is not None:
             payload['open_summary'] = open_summary
+            review.payload = json.dumps(payload, ensure_ascii=False)
+            db.commit()
+            db.refresh(review)
+            data = review.to_dict()
+    # 旧快照没有 share_link（封面缺分享入口一行）：本地补算并回写，不需要打上游
+    if isinstance(payload, dict) and 'share_link' not in payload and review.week_start:
+        share_link = _weekly_review_share_link(review.week_start.isoformat())
+        if share_link:
+            payload['share_link'] = share_link
             review.payload = json.dumps(payload, ensure_ascii=False)
             db.commit()
             db.refresh(review)
