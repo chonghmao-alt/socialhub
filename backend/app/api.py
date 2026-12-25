@@ -1702,11 +1702,16 @@ def _render_trade_review(
     except ValueError:
         week_label = f"{week_start[5:].replace('-', '/')}–{week_end[5:].replace('-', '/')}"
 
-    # 数据截至日：上游生成时间（无则今天）。周未结束时不把阶段数据写成整周复盘。
+    # 数据截至日：上游生成时间（无则今天）。
+    # 「本周是否结束」按报告周最后一个交易日（周五）判断，而不是自然周是否过完：
+    # 港美股周末无交易，周六/周日生成时交易已经收官；遇到周五休市（如圣诞），
+    # 周五当天生成也视为已结束——否则会把已经收官的周写成「尚未结束」。
+    # 已知近似：没有节假日日历，周五盘中生成时同样按「已结束」处理。
     as_of = _as_of_date(payload)
     as_of_md = f"{as_of.month}/{as_of.day}" if as_of else ''
     week_end_date = _iso_date(week_end)
-    week_unfinished = bool(as_of and week_end_date and as_of < week_end_date)
+    last_trading_day = week_end_date - timedelta(days=2) if week_end_date else None  # week_end 为周日 → 周五
+    week_unfinished = bool(as_of and last_trading_day and as_of < last_trading_day)
 
     # 原币金额折美元（裸卖明细给的是合约原币）
     fx = payload.get('fx') or {}
