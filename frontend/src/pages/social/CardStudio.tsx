@@ -929,6 +929,8 @@ export interface AssignedModel {
   netText: string
   netValue: number
   contracts: number
+  // 算得出净盈亏的笔数：股票腿未平且无行情的条目净额为 null，不进合计
+  netCount: number
 }
 
 export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null => {
@@ -943,7 +945,14 @@ export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null
     const shares = Number(row.shares || 0)
     const action = row.direction === 'buy' ? '买入' : '卖出'
     const strike = row.strike
-    const head = `${action} ${shares.toLocaleString('en-US')} 股${strike === undefined || strike === null ? '' : ` @${Number(strike)}`}`
+    const hasStrike = strike !== undefined && strike !== null && Number.isFinite(Number(strike))
+    const strikeText = hasStrike ? `@${Number(strike)}` : ''
+    // 被指派方永远是卖方：卖 PUT 被行权 → 买入正股，卖 CALL 被行权 → 卖出正股。
+    // option_type 缺失或不是 PUT/CALL（大小写不敏感）就不写期权段，回退成「买入 N 股 @行权价」。
+    const type = String(row.option_type || '').trim().toUpperCase()
+    const optionPart = type === 'PUT' || type === 'CALL' ? `卖出 ${type}${strikeText ? ` ${strikeText}` : ''}` : ''
+    const stockPart = `${action} ${shares.toLocaleString('en-US')} 股${!optionPart && strikeText ? ` ${strikeText}` : ''}`
+    const head = [optionPart, stockPart].filter(Boolean).join(' · ')
 
     const bars: { label: string; text: string; value: number }[] = []
     let net: number | null = null
@@ -958,7 +967,8 @@ export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null
       const stockValue = usd(row.stock_pnl_cny)
       bars.push({
         label: '股票腿',
-        text: row.stock_leg_closed ? coverMoney(stockValue) : `${coverMoney(stockValue)}（估算）`,
+        // 已平仓是已实现亏损，比浮亏更可信，标出来；未平的仍是按收盘价估的浮盈
+        text: row.stock_leg_closed ? `${coverMoney(stockValue)}（已平仓）` : `${coverMoney(stockValue)}（估算）`,
         value: stockValue,
       })
       net = optionValue + stockValue
@@ -988,6 +998,7 @@ export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null
     netText: coverMoney(netValue),
     netValue,
     contracts: legs.length,
+    netCount: nets.length,
   }
 }
 
@@ -1351,6 +1362,11 @@ export const WeeklyAssignedCard: React.FC<{
   const negative = onLight ? '#b42318' : '#f87171'
   const { outerRef, innerRef, fit, topGap } = useCardFit()
 
+  // 口径说明：公式按卡上实际画出的腿动态拼（只有期权腿时不提股票腿），并压到一行内——
+  // 「条长按绝对值相对最大值」这类图例元信息已去掉，方向与口径两句就够
+  const barLabels = Array.from(new Set(model.legs.flatMap((leg) => leg.bars.map((bar) => bar.label))))
+  const caliberNote = `${barLabels.length ? `净盈亏 = ${barLabels.join(' + ')}；` : ''}中轴为 0，右盈左亏`
+
   const base: React.CSSProperties = {
     width: CARD_W,
     height: CARD_H,
@@ -1411,30 +1427,44 @@ export const WeeklyAssignedCard: React.FC<{
             </span>
             <div style={{ marginTop: 22, fontSize: 36, fontWeight: 800, lineHeight: 1.3 }}>被指派明细</div>
             <div style={{ marginTop: 8, fontSize: 21, color: subColor }}>{model.contracts} 笔被指派</div>
-            <div style={{ marginTop: 16, display: 'flex', alignItems: 'baseline', gap: 12 }}>
-              <span style={{ fontSize: 21, color: subColor, whiteSpace: 'nowrap' }}>净盈亏合计</span>
-              <span
-                style={{
-                  fontFamily: MONO_STACK,
-                  fontSize: 32,
-                  fontWeight: 800,
-                  color: model.netValue >= 0 ? accent : negative,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {model.netText}
-              </span>
-            </div>
+            {/* 净额只要有就出这一行：1 笔时它是这一笔的净（行内不再重复写「净」，head 才能占满整行不被截断）；
+                一笔净额都算不出时不出 */}
+            {model.netCount > 0 && (
+              <div style={{ marginTop: 16, display: 'flex', alignItems: 'baseline', gap: 12 }}>
+                <span style={{ fontSize: 21, color: subColor, whiteSpace: 'nowrap' }}>
+                  {model.legs.length > 1 ? '净盈亏合计' : '净盈亏'}
+                </span>
+                <span
+                  style={{
+                    fontFamily: MONO_STACK,
+                    fontSize: 32,
+                    fontWeight: 800,
+                    color: model.netValue >= 0 ? accent : negative,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {model.netText}
+                </span>
+                {/* 有条目算不出净额（股票腿未平且无行情）时，合计只是部分之和，必须说清 */}
+                {model.netCount < model.legs.length && (
+                  <span style={{ fontSize: 19, color: subColor, whiteSpace: 'nowrap' }}>
+                    不含 {model.legs.length - model.netCount} 笔未平
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 26 }}>
             {model.legs.map((leg, i) => (
               <div key={`${i}-${leg.name}`}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 25, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {/* 允许换行而不是省略号：港股 5 位代码 + 大股数的长 head 被截断比换行糟得多 */}
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 25, fontWeight: 700, lineHeight: 1.35, wordBreak: 'break-word' }}>
                     {leg.name}｜{leg.head}
                   </span>
-                  {leg.netText && (
+                  {/* 行内净只在多笔时给（跨笔对比要用）；1 笔时它与上面的数字完全相同 */}
+                  {model.legs.length > 1 && leg.netText && (
                     <span style={{ fontFamily: MONO_STACK, fontSize: 24, fontWeight: 700, color: (leg.netValue ?? 0) >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
                       净 {leg.netText}
                     </span>
@@ -1472,7 +1502,7 @@ export const WeeklyAssignedCard: React.FC<{
             ))}
           </div>
 
-          <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>净盈亏 = 期权腿 + 股票腿；中轴为 0，向右为盈利、向左为亏损，条长按绝对值相对最大值</div>
+          <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>{caliberNote}</div>
         </div>
       </div>
 
