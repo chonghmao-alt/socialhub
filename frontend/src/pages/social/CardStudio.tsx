@@ -919,7 +919,9 @@ export const MAX_ASSIGNED_LEGS = 4
 // 降到底（20px）还放不下才允许在段与段之间折行。估算偏保守（×1.05），宁可比实际小半档也不折行。
 const ASSIGNED_HEAD_MAX = 23
 const ASSIGNED_HEAD_MIN = 20
-const ASSIGNED_HEAD_GAP = 12
+const ASSIGNED_HEAD_GAP = 10
+// 段间分隔符「· 」前留 0.35em（用 marginLeft 而不是空格：inline-block 行首空格会被折叠掉）
+const ASSIGNED_HEAD_SEP_EM = 0.35
 const estimateTextWidth = (text: string, size: number): number => {
   let em = 0
   for (const ch of text) {
@@ -931,7 +933,10 @@ const estimateTextWidth = (text: string, size: number): number => {
   return em * size
 }
 export const assignedHeadSize = (units: string[], netText: string, available: number): number => {
-  const head = units.reduce((sum, unit, idx) => sum + estimateTextWidth(`${idx > 0 ? '· ' : ''}${unit}`, 1), 0)
+  const head = units.reduce(
+    (sum, unit, idx) => sum + estimateTextWidth(`${idx > 0 ? '· ' : ''}${unit}`, 1) + (idx > 0 ? ASSIGNED_HEAD_SEP_EM : 0),
+    0,
+  )
   const net = netText ? estimateTextWidth(`净 ${netText}`, 1) : 0
   const gap = netText ? ASSIGNED_HEAD_GAP : 0
   for (let size = ASSIGNED_HEAD_MAX; size > ASSIGNED_HEAD_MIN; size -= 0.5) {
@@ -1520,7 +1525,14 @@ export const WeeklyAssignedCard: React.FC<{
                       字号按 head + 净 的估算宽度自适应，放不下才降档 */}
                   <span style={{ flex: 1, minWidth: 0, fontSize: headSizeOf(leg), fontWeight: 700, lineHeight: 1.35 }}>
                     {leg.headUnits.map((unit, idx) => (
-                      <span key={idx} style={{ display: 'inline-block', whiteSpace: 'nowrap' }}>
+                      <span
+                        key={idx}
+                        style={{
+                          display: 'inline-block',
+                          whiteSpace: 'nowrap',
+                          ...(idx > 0 ? { marginLeft: `${ASSIGNED_HEAD_SEP_EM}em` } : {}),
+                        }}
+                      >
                         {idx > 0 ? '· ' : ''}
                         {unit}
                       </span>
