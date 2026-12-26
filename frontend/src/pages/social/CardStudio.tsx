@@ -915,6 +915,31 @@ export interface AssignedLegBar {
 
 export const MAX_ASSIGNED_LEGS = 4
 
+// head 字号自适应：head（标的｜期权段 · 股票段）与行内「净 $X」同行，放不下就整体降一档，
+// 降到底（20px）还放不下才允许在段与段之间折行。估算偏保守（×1.05），宁可比实际小半档也不折行。
+const ASSIGNED_HEAD_MAX = 23
+const ASSIGNED_HEAD_MIN = 20
+const ASSIGNED_HEAD_GAP = 12
+const estimateTextWidth = (text: string, size: number): number => {
+  let em = 0
+  for (const ch of text) {
+    const code = ch.charCodeAt(0)
+    if (code === 32) em += 0.35
+    else if (code > 0x2e80) em += 1
+    else em += 0.62
+  }
+  return em * size
+}
+export const assignedHeadSize = (units: string[], netText: string, available: number): number => {
+  const head = units.reduce((sum, unit, idx) => sum + estimateTextWidth(`${idx > 0 ? '· ' : ''}${unit}`, 1), 0)
+  const net = netText ? estimateTextWidth(`净 ${netText}`, 1) : 0
+  const gap = netText ? ASSIGNED_HEAD_GAP : 0
+  for (let size = ASSIGNED_HEAD_MAX; size > ASSIGNED_HEAD_MIN; size -= 0.5) {
+    if ((head + net) * 1.05 * size + gap <= available) return size
+  }
+  return ASSIGNED_HEAD_MIN
+}
+
 export interface AssignedLegModel {
   name: string
   // head 拆成不拆词的段（标的｜期权段 / 股票段）：只在段与段之间允许折行，
@@ -1394,6 +1419,10 @@ export const WeeklyAssignedCard: React.FC<{
   // 「条长按绝对值相对最大值」这类图例元信息已去掉，方向与口径两句就够
   const barLabels = Array.from(new Set(model.legs.flatMap((leg) => leg.bars.map((bar) => bar.label))))
   const caliberNote = `${barLabels.length ? `净盈亏 = ${barLabels.join(' + ')}；` : ''}中轴为 0，右盈左亏`
+  // head 与行内「净 $X」同行：按可用宽度自适应字号（23→20），尽量一行放下
+  const innerWidth = CARD_W - layout.padX * 2
+  const headSizeOf = (leg: AssignedLegModel): number =>
+    assignedHeadSize(leg.headUnits, model.contracts > 1 ? leg.netText : '', innerWidth)
 
   const base: React.CSSProperties = {
     width: CARD_W,
@@ -1487,19 +1516,20 @@ export const WeeklyAssignedCard: React.FC<{
             {model.legs.map((leg, i) => (
               <div key={`${i}-${leg.name}`}>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                  {/* 段内不拆词、只在段与段之间折行：head 被截断或把「买入 200 股」拆成两行都比折行糟 */}
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 23, fontWeight: 700, lineHeight: 1.35 }}>
+                  {/* 段内不拆词、只在段与段之间折行（分隔符跟随后一段，折行时不会留在行尾）；
+                      字号按 head + 净 的估算宽度自适应，放不下才降档 */}
+                  <span style={{ flex: 1, minWidth: 0, fontSize: headSizeOf(leg), fontWeight: 700, lineHeight: 1.35 }}>
                     {leg.headUnits.map((unit, idx) => (
-                      <React.Fragment key={idx}>
-                        {idx > 0 && ' · '}
-                        <span style={{ whiteSpace: 'nowrap' }}>{unit}</span>
-                      </React.Fragment>
+                      <span key={idx} style={{ display: 'inline-block', whiteSpace: 'nowrap' }}>
+                        {idx > 0 ? '· ' : ''}
+                        {unit}
+                      </span>
                     ))}
                   </span>
                   {/* 行内净只在多笔时给（跨笔对比要用）；1 笔时它与上面的数字完全相同。
                       与 head 顶对齐（head 折行时净仍贴第一行） */}
                   {model.contracts > 1 && leg.netText && (
-                    <span style={{ fontFamily: MONO_STACK, fontSize: 23, fontWeight: 700, lineHeight: 1.35, color: (leg.netValue ?? 0) >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
+                    <span style={{ fontFamily: MONO_STACK, fontSize: headSizeOf(leg), fontWeight: 700, lineHeight: 1.35, color: (leg.netValue ?? 0) >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
                       净 {leg.netText}
                     </span>
                   )}
