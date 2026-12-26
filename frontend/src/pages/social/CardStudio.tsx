@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { toBlob, toPng } from 'html-to-image'
 import { Button, Input, Modal, Segmented, Space, Switch, message } from 'antd'
 import { DesktopOutlined, DownloadOutlined, DownOutlined, LeftOutlined, MobileOutlined, RightOutlined, SettingOutlined, UpOutlined } from '@ant-design/icons'
@@ -558,8 +559,8 @@ export const WatermarkLayer: React.FC<{ ink: string; text: string; fontFamily: s
 }
 
 // ==================== 周报数据封面（交易复盘笔记专用） ====================
-// 交易复盘笔记的封面直接给周报数据（盈亏 / 笔数 / 胜率 / 手续费 / 按结果拆分 / 报告日在持），
-// 不再是一行大标题。主题 / 版式 / 字体 / 页眉页脚 / 水印全部沿用图卡体系；独立封面页共用同一份实现。
+// 交易复盘笔记的封面直接给周报数据（钩子标题 / 盈亏 / 胜率 / 了结结构一行 / 报告日在持），
+// 不再是一行大标题。主题 / 版式 / 字体 / 页眉页脚 / 水印全部沿用图卡体系。
 
 export interface ReviewOutcomeRow {
   outcome?: string
@@ -621,22 +622,24 @@ export interface ReviewPayload {
 export interface CoverModel {
   weekCode: string
   range: string
+  // 默认钩子：手填封面主标为空时用，一句话说明「这是一篇什么」，不复述任何数字
+  hookText: string
   pnlText: string
   pnlValue: number
   contracts: number
   winRateText: string
-  feesText: string
-  outcomes: { label: string; contracts: number; pnl: number; pnlText: string }[]
+  // 了结结构压成一行（只给笔数，不给金额：金额属于明细，首图留给钩子与主数字）
+  mixLine: string
   openLine: string
   asOfNote: string
   shareLink: string
 }
 
-// outcome 枚举 -> 中文表述：与后端 OUTCOME_LABELS、复盘分享页保持同一套词
-const OUTCOME_LABELS: Record<string, string> = {
-  expired_otm: '到期作废（OTM）',
-  closed_profit: '平仓 · 盈利',
-  closed_loss: '平仓 · 亏损',
+// outcome 枚举 -> 封面结构行里的短标签：与后端 OUTCOME_LABELS、复盘分享页同一套词，只取短名
+const OUTCOME_SHORT_LABELS: Record<string, string> = {
+  expired_otm: '到期作废',
+  closed_profit: '平仓盈利',
+  closed_loss: '平仓亏损',
   assigned: '被指派',
 }
 
@@ -650,9 +653,9 @@ const coverPctText = (ratio: number): string => {
 }
 
 // ISO 周号：26-51W（与后端 date.isocalendar() 一致）
-const coverIsoWeekCode = (isoDate: string): string => {
+const coverIsoWeekParts = (isoDate: string): { year: number; week: number } | null => {
   const d = new Date(`${isoDate}T00:00:00Z`)
-  if (Number.isNaN(d.getTime())) return ''
+  if (Number.isNaN(d.getTime())) return null
   const target = new Date(d.getTime())
   const dayNum = (target.getUTCDay() + 6) % 7
   target.setUTCDate(target.getUTCDate() - dayNum + 3)
@@ -660,7 +663,12 @@ const coverIsoWeekCode = (isoDate: string): string => {
   const firstDayNum = (firstThursday.getUTCDay() + 6) % 7
   firstThursday.setUTCDate(firstThursday.getUTCDate() - firstDayNum + 3)
   const week = 1 + Math.round((target.getTime() - firstThursday.getTime()) / (7 * 86400000))
-  return `${target.getUTCFullYear() % 100}-${week}W`
+  return { year: target.getUTCFullYear() % 100, week }
+}
+
+const coverIsoWeekCode = (isoDate: string): string => {
+  const parts = coverIsoWeekParts(isoDate)
+  return parts ? `${parts.year}-${parts.week}W` : ''
 }
 
 const coverMonthDay = (isoDate: string): string => {
@@ -668,27 +676,26 @@ const coverMonthDay = (isoDate: string): string => {
   return parts.length === 2 ? `${Number(parts[0])}/${Number(parts[1])}` : ''
 }
 
-// 封面最多展示 3 行拆分（到期作废 / 被指派 / 平仓），其余合并成「其他」一行，避免表格挤掉核心数字
-const MAX_OUTCOME_ROWS = 3
-
-// 数据封面标题字号：下方还有盈亏与拆分表，标题最多占 2 行（比通用封面卡的 3 行更紧），
-// 每行至少 2 字避免单字孤行；缩到下限仍放不下就按下限排，由外层整体收缩兜底。
+// 数据封面标题字号：下方还有盈亏与结构行，标题最多占 2 行（比通用封面卡的 3 行更紧），
+// 且末行不能只剩一两个字；缩到下限仍放不下就按下限排，由外层整体收缩兜底。
 const weeklyCoverTitleSize = (text: string, innerWidth: number, scale: number): number => {
-  const chars = [...(text || '')]
+  // 按字符实际宽度估算：汉字 / 全角标点算 1，数字、字母、空格、间隔号约 0.45 个字宽。
+  // 统一按 1 算会把窄字符当全角，估算比实际窄，放行后就会出现「最后一个字独占一行」。
+  const total = [...(text || '')].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? 1 : 0.45), 0)
   const maxSize = Math.round(52 * scale)
   const minSize = Math.round(30 * scale)
   for (let size = maxSize; size >= minSize; size -= 2) {
-    const perLine = Math.floor(innerWidth / size)
-    if (perLine <= 0) continue
-    if (chars.length <= perLine) return size
-    const lines = Math.ceil(chars.length / perLine)
-    const lastLine = chars.length - (lines - 1) * perLine
-    if (lines <= 2 && lastLine >= 2) return size
+    const cap = innerWidth / size
+    if (cap <= 0) continue
+    const lines = Math.ceil(total / cap)
+    if (lines <= 1) return size
+    // 末行至少要占 1/3 行（且不少于两个字宽），否则继续缩字号直到排得下
+    if (lines === 2 && total - cap >= Math.max(2, cap / 3)) return size
   }
   return minSize
 }
 
-// 报告日口径的封面数据：盈亏/费用/在持一律折 USD；未了结取快照里的 open_summary（上游 /details）
+// 报告日口径的封面数据：盈亏/在持一律折 USD；未了结取快照里的 open_summary（上游 /details）
 export const buildCoverModel = (payload: ReviewPayload, openSummary?: ReviewOpenSummary | null): CoverModel | null => {
   const rate = Number(payload.fx?.USD_TO_CNY || 0)
   if (!(rate > 0)) return null
@@ -698,32 +705,18 @@ export const buildCoverModel = (payload: ReviewPayload, openSummary?: ReviewOpen
   const weekEnd = payload.week_end || ''
   const totals = payload.closed?.totals || {}
   const pnl = usd(totals.pnl_cny)
-  const fees = usd(totals.fees_cny)
 
-  const outcomesAll = (payload.closed?.by_outcome || [])
+  // 了结结构压成一行：按笔数降序全部列出（结果最多四种），只给笔数不给金额——
+  // 金额属于明细，首图把面积让给钩子与主数字；按结果的金额在分享页里看
+  const mixLine = (payload.closed?.by_outcome || [])
     .filter((row) => Number(row.contracts || 0) > 0)
-    .map((row) => {
-      const value = usd(row.pnl_cny)
-      return {
-        label: OUTCOME_LABELS[row.outcome || ''] || row.outcome || '其他',
-        contracts: Number(row.contracts || 0),
-        pnl: value,
-        pnlText: coverMoney(value),
-      }
-    })
+    .map((row) => ({
+      label: OUTCOME_SHORT_LABELS[row.outcome || ''] || '其他',
+      contracts: Number(row.contracts || 0),
+    }))
     .sort((a, b) => b.contracts - a.contracts)
-  // 封面只放 3 行拆分：其余合并成「其他」，避免长尾把核心数字挤出卡片
-  const outcomes = outcomesAll.slice(0, MAX_OUTCOME_ROWS)
-  const rest = outcomesAll.slice(MAX_OUTCOME_ROWS)
-  if (rest.length) {
-    const restPnl = rest.reduce((sum, row) => sum + row.pnl, 0)
-    outcomes.push({
-      label: '其他',
-      contracts: rest.reduce((sum, row) => sum + row.contracts, 0),
-      pnl: restPnl,
-      pnlText: coverMoney(restPnl),
-    })
-  }
+    .map((row) => `${row.contracts} 笔${row.label}`)
+    .join(' · ')
 
   // 「本周是否结束」按报告周最后一个交易日（周五）判断，与后端正文同一口径
   const asOf = payload.generated_at ? dayjs(payload.generated_at) : dayjs()
@@ -737,15 +730,19 @@ export const buildCoverModel = (payload: ReviewPayload, openSummary?: ReviewOpen
     openLine = `截至 ${coverMonthDay(weekEnd)} 未了结 ${n} 笔 · 权利金 ${coverMoneyPlain(usd(summary.premium_cny))}`
   }
 
+  const weekParts = coverIsoWeekParts(weekStart)
+
   return {
     weekCode: coverIsoWeekCode(weekStart),
     range: `${coverMonthDay(weekStart)}–${coverMonthDay(weekEnd)}`,
+    // 默认钩子只说「这是一篇什么」：不复述笔数/盈亏（那两样下面就有），周号取不到就不出钩子。
+    // 长度刻意压到一行以内：「…第 51 周复盘」在 52px 下会多出一个「盘」字独占第二行，白占一行还难看
+    hookText: weekParts ? `期权卖方 · 第 ${weekParts.week} 周` : '',
     pnlText: coverMoney(pnl),
     pnlValue: pnl,
     contracts: Number(totals.contracts || 0),
     winRateText: coverPctText(Number(totals.win_rate || 0)),
-    feesText: coverMoneyPlain(fees),
-    outcomes,
+    mixLine,
     openLine,
     asOfNote: unfinished ? `数据截至 ${asOf.format('M/D')}，本周尚未结束` : '',
     // 封面只放裸域名 + 短码：图片里的链接点不了也复制不了，去掉协议头省一半字符、手输更省事
@@ -946,21 +943,21 @@ export const WeeklyCoverCard: React.FC<{
   const ink = paper ? paper.ink : theme.text
   const subColor = paper ? paper.sub : theme.sub
   const accent = paper ? paper.accent : theme.accent
-  const line = paper ? paper.line : theme.bgDecor
   const inner = CARD_W - layout.padX * 2
   // 亏损色：浅底（纸张 / 纸笺白）用深红，深色底用亮红，避免在深色主题上发灰
   const onLight = Boolean(paper) || theme.id === 'paper'
   const negative = onLight ? '#b42318' : '#f87171'
   const pnlColor = model.pnlValue >= 0 ? accent : negative
 
-  // 标题只在手填时出现：笔记标题里的「48笔了结+$2.7k」与下方大数字/指标行重复，
-  // 默认不再回退到笔记标题，避免封面自说自话两遍同一组数字。
-  const titleText = title.trim()
+  // 主标：手填优先；没填就用默认钩子（一句话说明「这是一篇什么」，不复述任何数字）。
+  // 不回退笔记标题——笔记标题里的「48笔了结+$2.7k」与下方大数字重复。
+  const titleText = title.trim() || model.hookText
   const titleSize = titleText ? weeklyCoverTitleSize(titleText, inner, metrics.coverScale) : 0
-  // 大数字按字符数收字号，保证「-$1,234,567」这类长金额也放得下
+  // 大数字按字符数收字号，保证「-$1,234,567」这类长金额也放得下。
+  // 上限 100：拆分表下沉后封面空出一截，把主数字放大一档，首图更「满」、锚点更硬
   const bigSize = Math.max(
     44,
-    Math.min(Math.round(88 * metrics.coverScale), Math.floor(inner / (Math.max(1, [...model.pnlText].length) * 0.62))),
+    Math.min(Math.round(100 * metrics.coverScale), Math.floor(inner / (Math.max(1, [...model.pnlText].length) * 0.62))),
   )
 
   // 内容区自适应：先按 1:1 排版，超出可用高度时整体等比收缩（同时把排版宽度放大 1/k，
@@ -1067,42 +1064,23 @@ export const WeeklyCoverCard: React.FC<{
             )}
           </div>
 
-          {/* 核心数字：本周盈亏 + 三个关键指标 */}
+          {/* 核心数字：本周盈亏（唯一主数字）+ 胜率提权成第二锚点；手续费是成本项，不占首图 */}
           <div>
             <div style={{ fontSize: 20, color: subColor, letterSpacing: 1 }}>本周盈亏（USD）</div>
             <div style={{ marginTop: 2, fontSize: bigSize, fontWeight: 800, lineHeight: 1.1, color: pnlColor, whiteSpace: 'nowrap' }}>
               {model.pnlText}
             </div>
-            <div style={{ marginTop: 12, display: 'flex', flexWrap: 'wrap', gap: '4px 22px', fontSize: 22, color: subColor }}>
-              <span>{model.contracts} 笔了结</span>
-              <span>胜率 {model.winRateText}</span>
-              <span>手续费 {model.feesText}</span>
+            <div style={{ marginTop: 14, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '2px 16px' }}>
+              <span style={{ fontSize: 34, fontWeight: 800, color: ink, whiteSpace: 'nowrap' }}>胜率 {model.winRateText}</span>
+              <span style={{ fontSize: 22, color: subColor, whiteSpace: 'nowrap' }}>{model.contracts} 笔了结</span>
             </div>
           </div>
 
-          {/* 按结果拆分 + 报告日在持（不设小标题：每行自带「到期作废 / 被指派 / 平仓」标签，标题多余） */}
-          <div style={{ borderTop: `2px solid ${accent}` }}>
-            {model.outcomes.map((row) => (
-              <div
-                key={row.label}
-                style={{
-                  display: 'flex',
-                  alignItems: 'baseline',
-                  gap: 12,
-                  padding: '9px 0',
-                  borderBottom: `1px solid ${line}`,
-                  fontSize: 22,
-                }}
-              >
-                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.label}</span>
-                <span style={{ fontFamily: MONO_STACK, color: subColor, whiteSpace: 'nowrap' }}>{row.contracts} 笔</span>
-                <span style={{ minWidth: 118, fontFamily: MONO_STACK, fontWeight: 700, textAlign: 'right', color: row.pnl >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
-                  {row.pnlText}
-                </span>
-              </div>
-            ))}
+          {/* 了结结构一行 + 报告日在持（不设小标题：首图只留钩子与主数字，明细在后面两张卡） */}
+          <div style={{ borderTop: `2px solid ${accent}`, paddingTop: 14 }}>
+            {model.mixLine && <div style={{ fontSize: 22, lineHeight: 1.5, color: ink }}>{model.mixLine}</div>}
             {(model.openLine || model.asOfNote) && (
-              <div style={{ marginTop: 12, fontSize: 19, lineHeight: 1.55, color: subColor }}>
+              <div style={{ marginTop: model.mixLine ? 10 : 0, fontSize: 19, lineHeight: 1.55, color: subColor }}>
                 {model.openLine}
                 {model.openLine && model.asOfNote && <br />}
                 {model.asOfNote}
@@ -2123,15 +2101,16 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
         ))}
       </div>
 
-      {/* 放大预览弹层 */}
-      {(zoomCard !== null || zoomImage) && (
+      {/* 放大预览弹层：portal 挂到 body，脱离 Drawer 的层叠上下文
+          （Drawer 的 transform 会把 position:fixed 困住，导致正文文字盖在弹层上面） */}
+      {(zoomCard !== null || zoomImage) && createPortal(
         <div
           onClick={() => { setZoomCard(null); setZoomImage(null) }}
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(238,244,240,0.88)',
-            zIndex: 1100,
+            background: 'rgba(238,244,240,0.92)',
+            zIndex: 2000,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -2156,7 +2135,8 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
             )}
             <Button onClick={() => { setZoomCard(null); setZoomImage(null) }}>关闭</Button>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* 发布包文件链接弹窗（链接自带令牌，手机可直接打开） */}
