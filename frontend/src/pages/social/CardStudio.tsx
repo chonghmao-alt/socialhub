@@ -416,7 +416,7 @@ const splitBody = (body: string, cap: Capacity): string[] => {
 
 // ==================== 卡片渲染（纯内联样式，保证导出还原度） ====================
 
-type CardKind = 'cover' | 'topgain' | 'assigned' | 'content' | 'tags' | 'disclaimer'
+type CardKind = 'cover' | 'topgain' | 'toploss' | 'assigned' | 'content' | 'tags' | 'disclaimer'
 
 interface CardSpec {
   kind: CardKind
@@ -430,6 +430,7 @@ const cardKeyOf = (spec: CardSpec): string =>
 const cardLabelOf = (spec: CardSpec): string => {
   if (spec.kind === 'cover') return '封面卡'
   if (spec.kind === 'topgain') return '收益标的卡'
+  if (spec.kind === 'toploss') return '亏损标的卡'
   if (spec.kind === 'assigned') return '被指派卡'
   if (spec.kind === 'content') return `正文卡 ${String((spec.index ?? 0) + 1).padStart(2, '0')}`
   if (spec.kind === 'tags') return '标签卡'
@@ -750,29 +751,59 @@ export const buildCoverModel = (payload: ReviewPayload, openSummary?: ReviewOpen
   }
 }
 
-// ==================== 收益标的卡（紧跟封面） ====================
-// 只取已了结盈亏为正的标的，按金额降序取前 N 个；进度条长度 = 该标的金额 / 最大标的金额。
+// ==================== 收益标的卡 / 亏损标的卡（紧跟封面） ====================
+// 只取已了结盈亏为正（亏损卡为负）的标的，按金额降序（亏损卡为亏损最大在前）取前 N 个；
+// 进度条长度 = 该标的金额 / 本卡最大标的金额（两卡各用各的基准，不共用）。
 
 export const MAX_TOP_GAINERS = 5
+export const MAX_TOP_LOSERS = 5
 
 export interface TopGainerRow {
   name: string
   contracts: number
   pnl: number
   pnlText: string
+  // 单笔平均（行内小字）：只有 2 笔及以上才给——1 笔时单笔就等于金额，重复一遍只会把行挤紧
+  perText: string
   ratio: number
 }
 
-export interface TopGainersModel {
+// 收益标的卡 / 亏损标的卡共用同一套版式，只差标题与配色（tone）
+export interface TopListModel {
+  title: string
+  tone: 'gain' | 'loss'
   weekCode: string
   range: string
   rows: TopGainerRow[]
   totalText: string
   totalContracts: number
   positiveCount: number
+  // 前 N 只合计占全周已了结盈亏的比例；全周为负或算不出时不输出（亏损卡不给占比：分母口径对不上）
+  shareText: string
+  // 亏损卡副标里的对照：同期正收益合计（盈利合计为 0 时为空）
+  contrastText: string
+  // 底部结论句（替换原来那句解释条长含义的图例）
+  hookLine: string
+  // 底部口径说明（亏损卡才给）
+  note: string
 }
 
-export const buildTopGainersModel = (payload: ReviewPayload, limit = MAX_TOP_GAINERS): TopGainersModel | null => {
+export type TopGainersModel = TopListModel
+export type TopLosersModel = TopListModel
+
+// 结论句固定骨架，变量全部来自数据：同时给出「头部集中度（第一名）」与「整体集中度（前 3 名）」，
+// 任何分布都成立——不设阈值、不分档，避免 39.9% / 40.1% 两周换句式，也避免出现没写过的分布形状。
+// 单笔效率是条件性的（只有高度集中时才有戏剧性），不进这句话，改放行内小字。
+const topListHookLine = (rows: { name: string; pnl: number }[], sumAbs: number): string => {
+  // 只有一只标的时没有「集中度」可言，不出这句
+  if (rows.length < 2 || !(sumAbs > 0)) return ''
+  const lead = rows[0]
+  const headCount = Math.min(3, rows.length)
+  const headAbs = rows.slice(0, headCount).reduce((sum, row) => sum + Math.abs(row.pnl), 0)
+  return `${lead.name} 一只占 ${coverPctText(Math.abs(lead.pnl) / sumAbs)}，前 ${headCount} 只合计 ${coverPctText(headAbs / sumAbs)}`
+}
+
+export const buildTopGainersModel = (payload: ReviewPayload, limit = MAX_TOP_GAINERS): TopListModel | null => {
   const rate = Number(payload.fx?.USD_TO_CNY || 0)
   if (!(rate > 0)) return null
   const usd = (cny?: number | null): number => Number(cny || 0) / rate
@@ -789,17 +820,85 @@ export const buildTopGainersModel = (payload: ReviewPayload, limit = MAX_TOP_GAI
 
   const rows = positives.slice(0, Math.max(1, limit))
   const max = rows[0].pnl
+  const topSum = rows.reduce((sum, row) => sum + row.pnl, 0)
+
+  // 前 N 只占全周盈亏多少：副标里最有用的一句话（笔数只属于前 N 只，容易被误读成全周）
+  const weekTotal = usd(payload.closed?.totals?.pnl_cny)
+  const share = weekTotal > 0 ? topSum / weekTotal : 0
+  const shareText = share > 0 && share <= 1 ? `占本周盈亏 ${coverPctText(share)}` : ''
+
   return {
+    // 只有一只时标题不带「Top 1」（读起来别扭，也不存在排名）
+    title: rows.length > 1 ? `收益标的 Top ${rows.length}` : '收益标的',
+    tone: 'gain',
     weekCode: coverIsoWeekCode(payload.week_start || ''),
     range: `${coverMonthDay(payload.week_start || '')}–${coverMonthDay(payload.week_end || '')}`,
     rows: rows.map((row) => ({
       ...row,
       pnlText: coverMoney(row.pnl),
+      perText: row.contracts > 1 ? coverMoneyPlain(row.pnl / row.contracts) : '',
       ratio: max > 0 ? row.pnl / max : 0,
     })),
-    totalText: coverMoney(rows.reduce((sum, row) => sum + row.pnl, 0)),
+    totalText: coverMoney(topSum),
     totalContracts: rows.reduce((sum, row) => sum + row.contracts, 0),
     positiveCount: positives.length,
+    shareText,
+    contrastText: '',
+    hookLine: topListHookLine(rows, topSum),
+    note: '',
+  }
+}
+
+// 亏损标的卡：同一数据源取负值，亏损最大的在前。条长各自相对本卡最大值（两卡不共用基准，
+// 否则亏损远大于盈利的周会把收益卡的条压到看不清）。本周无亏损标的时返回 null，卡片不出现。
+export const buildTopLosersModel = (payload: ReviewPayload, limit = MAX_TOP_LOSERS): TopListModel | null => {
+  const rate = Number(payload.fx?.USD_TO_CNY || 0)
+  if (!(rate > 0)) return null
+  const usd = (cny?: number | null): number => Number(cny || 0) / rate
+
+  const negatives = (payload.closed?.by_underlying || [])
+    .map((row) => ({
+      name: (row.name || '').trim(),
+      contracts: Number(row.contracts || 0),
+      pnl: usd(row.pnl_cny),
+    }))
+    .filter((row) => row.name && row.pnl < 0)
+    .sort((a, b) => a.pnl - b.pnl)
+  if (!negatives.length) return null
+
+  const rows = negatives.slice(0, Math.max(1, limit))
+  const maxAbs = Math.abs(rows[0].pnl)
+  const sum = rows.reduce((total, row) => total + row.pnl, 0)
+
+  // 副标里的对照：同期正收益合计——「亏损是盈利的几倍」是这张卡最有信息量的一句，单独看亏损金额没有参照
+  const gainSum = (payload.closed?.by_underlying || []).reduce((total, row) => total + Math.max(0, usd(row.pnl_cny)), 0)
+
+  // 亏损标的超过卡上显示数时，副标的「前 N 只合计」不等于全部亏损，必须补一句占比说明口径；
+  // 分母取同一数据源的全部亏损标的合计（口径自洽），不像「占本周盈亏」那样跨口径。全部在卡上时不输出。
+  const allLossAbs = negatives.reduce((total, row) => total + Math.abs(row.pnl), 0)
+  const truncated = negatives.length > rows.length
+  const lossShare = allLossAbs > 0 ? Math.abs(sum) / allLossAbs : 0
+
+  return {
+    title: rows.length > 1 ? `亏损标的 Top ${rows.length}` : '亏损标的',
+    tone: 'loss',
+    weekCode: coverIsoWeekCode(payload.week_start || ''),
+    range: `${coverMonthDay(payload.week_start || '')}–${coverMonthDay(payload.week_end || '')}`,
+    rows: rows.map((row) => ({
+      ...row,
+      pnlText: coverMoney(row.pnl),
+      perText: row.contracts > 1 ? coverMoney(row.pnl / row.contracts) : '',
+      ratio: maxAbs > 0 ? Math.abs(row.pnl) / maxAbs : 0,
+    })),
+    totalText: coverMoney(sum),
+    totalContracts: rows.reduce((total, row) => total + row.contracts, 0),
+    positiveCount: negatives.length,
+    shareText: truncated && lossShare > 0 && lossShare <= 1 ? `占亏损总额 ${coverPctText(lossShare)}` : '',
+    contrastText: gainSum > 0 ? `同期盈利 ${coverMoney(gainSum)}` : '',
+    hookLine: topListHookLine(rows, Math.abs(sum)),
+    // 与被指派卡口径不同：这里是「按标的汇总」，被指派卡是「按单笔腿」，同一标的可能两边都出现。
+    // 刻意压到一行（23 字 / 18px ≈ 414px < 492px），两行灰字在信息流里既占地方又读不清
+    note: '按标的汇总（含被指派股票腿），与被指派卡口径不同',
   }
 }
 
@@ -1104,8 +1203,9 @@ export const WeeklyCoverCard: React.FC<{
   )
 }
 
-// 收益标的卡：沿用封面的主题 / 版式 / 字体 / 页眉页脚 / 水印，金额用进度条表达
-export const WeeklyTopGainersCard: React.FC<{
+// 收益标的卡 / 亏损标的卡：沿用封面的主题 / 版式 / 字体 / 页眉页脚 / 水印，金额用进度条表达。
+// 亏损卡只换标题与金额/条的颜色（红），版式完全一致。
+export const WeeklyTopListCard: React.FC<{
   theme: Theme
   templateId: string
   paper: Paper | null
@@ -1113,7 +1213,7 @@ export const WeeklyTopGainersCard: React.FC<{
   personaName: string
   brand: string
   withWatermark: boolean
-  model: TopGainersModel
+  model: TopListModel
   category?: string | null
   categorySeq?: number | null
 }> = ({ theme, templateId, paper, fontFamily, personaName, brand, withWatermark, model, category, categorySeq }) => {
@@ -1122,6 +1222,10 @@ export const WeeklyTopGainersCard: React.FC<{
   const subColor = paper ? paper.sub : theme.sub
   const accent = paper ? paper.accent : theme.accent
   const line = paper ? paper.line : theme.bgDecor
+  // 亏损色与被指派卡一致：浅底（纸张 / 纸笺白）用深红，深色底用亮红
+  const onLight = Boolean(paper) || theme.id === 'paper'
+  const isLoss = model.tone === 'loss'
+  const toneColor = isLoss ? (onLight ? '#b42318' : '#f87171') : accent
 
   // 与封面同一套自适应：超出可用高度时整体等比收缩，内容不足时垂直居中
   const { outerRef, innerRef, fit, topGap } = useCardFit()
@@ -1184,33 +1288,38 @@ export const WeeklyTopGainersCard: React.FC<{
             >
               {model.weekCode} · {model.range}
             </span>
-            <div style={{ marginTop: 22, fontSize: 36, fontWeight: 800, lineHeight: 1.3 }}>收益标的 Top {model.rows.length}</div>
+            <div style={{ marginTop: 22, fontSize: 36, fontWeight: 800, lineHeight: 1.3 }}>{model.title}</div>
             <div style={{ marginTop: 8, fontSize: 21, color: subColor }}>
-              合计 {model.totalText} · {model.totalContracts} 笔
-              {model.positiveCount > model.rows.length ? `（共 ${model.positiveCount} 只正收益）` : ''}
+              {model.rows.length > 1 ? `前 ${model.rows.length} 只合计` : '合计'} {model.totalText} · {model.totalContracts} 笔
+              {model.shareText ? ` · ${model.shareText}` : ''}
+              {model.contrastText ? ` · ${model.contrastText}` : ''}
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
             {model.rows.map((row) => (
               <div key={row.name}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 26, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 30, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {row.name}
                   </span>
                   <span style={{ fontFamily: MONO_STACK, fontSize: 20, color: subColor, whiteSpace: 'nowrap' }}>{row.contracts} 笔</span>
-                  <span style={{ minWidth: 112, textAlign: 'right', fontFamily: MONO_STACK, fontSize: 24, fontWeight: 700, color: accent, whiteSpace: 'nowrap' }}>
+                  {row.perText && (
+                    <span style={{ fontFamily: MONO_STACK, fontSize: 18, color: subColor, whiteSpace: 'nowrap' }}>单笔 {row.perText}</span>
+                  )}
+                  <span style={{ minWidth: 112, textAlign: 'right', fontFamily: MONO_STACK, fontSize: 26, fontWeight: 700, color: toneColor, whiteSpace: 'nowrap' }}>
                     {row.pnlText}
                   </span>
                 </div>
-                <div style={{ marginTop: 8, height: 12, borderRadius: 999, background: line, overflow: 'hidden' }}>
-                  <div style={{ width: `${Math.max(4, Math.round(row.ratio * 100))}%`, height: '100%', borderRadius: 999, background: accent }} />
+                <div style={{ marginTop: 8, height: 14, borderRadius: 999, background: line, overflow: 'hidden' }}>
+                  <div style={{ width: `${Math.max(4, Math.round(row.ratio * 100))}%`, height: '100%', borderRadius: 999, background: toneColor }} />
                 </div>
               </div>
             ))}
           </div>
 
-          <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>按已了结盈亏（USD）排序，条长为相对最大标的的比例</div>
+          {model.hookLine && <div style={{ fontSize: 21, lineHeight: 1.5, color: ink }}>{model.hookLine}</div>}
+          {model.note && <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>{model.note}</div>}
         </div>
       </div>
 
@@ -1393,9 +1502,11 @@ const CardView: React.FC<{
   coverTitleRaw?: string
   // 收益标的卡（紧跟封面）：按已了结盈亏取前几个正收益标的，金额用进度条表达
   topGainersModel?: TopGainersModel | null
-  // 被指派卡（紧跟收益标的卡）：期权腿 / 股票腿各一条进度条 + 净盈亏
+  // 亏损标的卡（紧跟收益标的卡）：同一数据源取负值，本周无亏损标的时不出这张卡
+  topLosersModel?: TopLosersModel | null
+  // 被指派卡（紧跟亏损标的卡）：期权腿 / 股票腿各一条进度条 + 净盈亏
   assignedModel?: AssignedModel | null
-}> = ({ spec, theme, templateId, layout, metrics, paper, fontFamily, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq, coverModel, coverTitleRaw, topGainersModel, assignedModel }) => {
+}> = ({ spec, theme, templateId, layout, metrics, paper, fontFamily, personaName, brand, coverSub, tags, disclaimer, withWatermark, category, categorySeq, coverModel, coverTitleRaw, topGainersModel, topLosersModel, assignedModel }) => {
   const ink = paper ? paper.ink : theme.text
   const sub = paper ? paper.sub : theme.sub
   const accent = paper ? paper.accent : theme.accent
@@ -1458,10 +1569,12 @@ const CardView: React.FC<{
     )
   }
 
-  if (spec.kind === 'topgain') {
-    if (topGainersModel) {
+  // 收益标的卡与亏损标的卡是同一套版式（WeeklyTopListCard），只有数据与配色不同
+  if (spec.kind === 'topgain' || spec.kind === 'toploss') {
+    const model = spec.kind === 'topgain' ? topGainersModel : topLosersModel
+    if (model) {
       return (
-        <WeeklyTopGainersCard
+        <WeeklyTopListCard
           theme={theme}
           templateId={templateId}
           paper={paper}
@@ -1469,7 +1582,7 @@ const CardView: React.FC<{
           personaName={personaName}
           brand={brand}
           withWatermark={Boolean(withWatermark)}
-          model={topGainersModel}
+          model={model}
           category={category}
           categorySeq={categorySeq}
         />
@@ -1649,7 +1762,9 @@ interface CardStudioProps {
   coverModel?: CoverModel | null
   // 传入后，在封面卡之后插入一张「收益标的」卡（进度条表达金额）
   topGainersModel?: TopGainersModel | null
-  // 传入后，紧跟收益标的卡插入一张「被指派」卡（期权腿 / 股票腿进度条 + 净盈亏）
+  // 传入后，紧跟收益标的卡插入一张「亏损标的」卡（同一套版式，红色）
+  topLosersModel?: TopLosersModel | null
+  // 传入后，紧跟亏损标的卡插入一张「被指派」卡（期权腿 / 股票腿进度条 + 净盈亏）
   assignedModel?: AssignedModel | null
 }
 
@@ -1671,7 +1786,7 @@ export interface CardStudioHandle {
   createPublishBundle: () => Promise<void>
 }
 
-const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ personas, value, images = [], config, onConfigChange, coverModel = null, topGainersModel = null, assignedModel = null }, ref) => {
+const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ personas, value, images = [], config, onConfigChange, coverModel = null, topGainersModel = null, topLosersModel = null, assignedModel = null }, ref) => {
   const [packing, setPacking] = useState(false)
   const [bundleLinks, setBundleLinks] = useState<{ dir: string; localBase: string; savedLocal: boolean; links: { name: string; url: string }[] } | null>(null)
   const [zoomCard, setZoomCard] = useState<number | null>(null)
@@ -1707,13 +1822,15 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
     const list: CardSpec[] = withCover ? [{ kind: 'cover', text: coverTitle.trim() || title || '标题待填写' }] : []
     // 收益标的卡紧跟封面（没有封面时排在最前），只在有正收益标的时出现
     if (topGainersModel) list.push({ kind: 'topgain' })
-    // 被指派卡紧跟收益标的卡，只在本周有被指派时出现
+    // 亏损标的卡紧跟收益标的卡，只在本周有亏损标的时出现（无亏损的周图组会少一张）
+    if (topLosersModel) list.push({ kind: 'toploss' })
+    // 被指派卡紧跟亏损标的卡，只在本周有被指派时出现
     if (assignedModel) list.push({ kind: 'assigned' })
     splitBody(body, capacity).forEach((text, i) => list.push({ kind: 'content', index: i, text }))
     if (withTagsCard && tags.length > 0) list.push({ kind: 'tags' })
     if (withDisclaimer) list.push({ kind: 'disclaimer' })
     return list
-  }, [withCover, coverTitle, title, body, tags, withTagsCard, withDisclaimer, capacity, topGainersModel, assignedModel])
+  }, [withCover, coverTitle, title, body, tags, withTagsCard, withDisclaimer, capacity, topGainersModel, topLosersModel, assignedModel])
 
   const cardSlides = useMemo<Slide[]>(
     () => generateCards
@@ -1801,6 +1918,7 @@ const CardStudio = React.forwardRef<CardStudioHandle, CardStudioProps>(({ person
       coverModel={coverModel}
       coverTitleRaw={coverTitle}
       topGainersModel={topGainersModel}
+      topLosersModel={topLosersModel}
       assignedModel={assignedModel}
     />
   )

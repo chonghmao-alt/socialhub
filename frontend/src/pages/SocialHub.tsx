@@ -26,7 +26,7 @@ import {
 import type { InputRef } from 'antd'
 import dayjs from 'dayjs'
 import './SocialHub.css'
-import CardStudio, { DEFAULT_CARD_CONFIG, FONTS, FONT_SCALES, TEMPLATES, buildAssignedModel, buildCoverModel, buildTopGainersModel, normalizeCardConfig, THEMES, type AssignedModel, type CardConfig, type CardStudioHandle, type CoverModel, type ReviewPayload, type TopGainersModel } from './social/CardStudio'
+import CardStudio, { DEFAULT_CARD_CONFIG, FONTS, FONT_SCALES, TEMPLATES, buildAssignedModel, buildCoverModel, buildTopGainersModel, buildTopLosersModel, normalizeCardConfig, THEMES, type AssignedModel, type CardConfig, type CardStudioHandle, type CoverModel, type ReviewPayload, type TopGainersModel, type TopLosersModel } from './social/CardStudio'
 import {
   CheckOutlined,
   CopyOutlined,
@@ -728,7 +728,9 @@ const SocialHub: React.FC = () => {
       message.warning('请先保存草稿，再生成周交易数据')
       return
     }
-    const week = reviewWeek ?? dayjs().subtract(1, 'week')
+    // 默认周优先级：用户手选 > 当前快照的周（重新生成刷新同一周，避免过周后静默切到新一周）> 上周
+    const week = reviewWeek
+      ?? (reviewSnapshot?.week_start ? dayjs(reviewSnapshot.week_start) : dayjs().subtract(1, 'week'))
     setReviewLoading(true)
     try {
       const res = await api<{ data?: Post; review?: TradeReviewSnapshot }>(
@@ -777,7 +779,12 @@ const SocialHub: React.FC = () => {
     }
     let cancelled = false
     api<{ data?: TradeReviewSnapshot }>(`/api/social/posts/${postId}/trade-review`)
-      .then((res) => { if (!cancelled) setReviewSnapshot(res.data || null) })
+      .then((res) => {
+        if (cancelled) return
+        setReviewSnapshot(res.data || null)
+        // 日期选择器预填快照那一周：默认生成的就是快照周，而不是随今天漂移的「上周」
+        if (res.data?.week_start) setReviewWeek((current) => current ?? dayjs(res.data!.week_start))
+      })
       .catch(() => { if (!cancelled) setReviewSnapshot(null) })
     return () => { cancelled = true }
   }, [postDrawer?.id, postDrawer?.note_type])
@@ -842,6 +849,7 @@ const SocialHub: React.FC = () => {
 
   const openPostEditor = (post: Post) => {
     setPendingMedia([])
+    setReviewWeek(null)
     const normalized = { ...post, note_type: post.note_type || 'image_text', media_assets: post.media_assets || [] }
     initialPostSnapshot.current = snapshotPost(normalized)
     setPostDrawer(normalized)
@@ -997,6 +1005,7 @@ const SocialHub: React.FC = () => {
       return
     }
     setPendingMedia([])
+    setReviewWeek(null)
     const draft = {
       persona_id: (defaultPersona || personas[0]).id,
       title: '',
@@ -1714,7 +1723,13 @@ const SocialHub: React.FC = () => {
     () => (postDrawer?.note_type === 'trade_review' && reviewSnapshot?.payload ? buildTopGainersModel(reviewSnapshot.payload) : null),
     [postDrawer?.note_type, reviewSnapshot],
   )
-  // 紧跟收益标的卡插一张「被指派」卡：期权腿 / 股票腿各一条进度条 + 净盈亏（正文不再重复这段）
+  // 紧跟收益标的卡插一张「亏损标的」卡：同一数据源取负值，版式与收益卡一致、金额与条换成红色；
+  // 本周没有亏损标的时为 null，这张卡不出现
+  const topLosersModel = useMemo<TopLosersModel | null>(
+    () => (postDrawer?.note_type === 'trade_review' && reviewSnapshot?.payload ? buildTopLosersModel(reviewSnapshot.payload) : null),
+    [postDrawer?.note_type, reviewSnapshot],
+  )
+  // 紧跟亏损标的卡插一张「被指派」卡：期权腿 / 股票腿各一条进度条 + 净盈亏（正文不再重复这段）
   const assignedModel = useMemo<AssignedModel | null>(
     () => (postDrawer?.note_type === 'trade_review' && reviewSnapshot?.payload ? buildAssignedModel(reviewSnapshot.payload) : null),
     [postDrawer?.note_type, reviewSnapshot],
@@ -2505,7 +2520,7 @@ const SocialHub: React.FC = () => {
                   <div className="editor-field editor-trade-review">
                     <label>周交易数据 <span>按周拉取聚合数据（了结日口径），自动生成标题/正文/标签</span></label>
                     <Space wrap>
-                      <DatePicker picker="week" value={reviewWeek} onChange={(value) => setReviewWeek(value)} placeholder="默认上周" />
+                      <DatePicker picker="week" value={reviewWeek} onChange={(value) => setReviewWeek(value)} placeholder={reviewSnapshot ? '默认快照周' : '默认上周'} />
                       <Button type="primary" ghost icon={<BarChartOutlined />} loading={reviewLoading} disabled={!postDrawer.id} onClick={generateTradeReview}>生成周数据</Button>
                     </Space>
                     {!postDrawer.id && <small className="editor-long-note">先保存草稿，才能生成周数据</small>}
@@ -2632,6 +2647,7 @@ const SocialHub: React.FC = () => {
                     onConfigChange={updateCardConfig}
                     coverModel={coverModel}
                     topGainersModel={topGainersModel}
+                    topLosersModel={topLosersModel}
                     assignedModel={assignedModel}
                   />
                 ) : (
