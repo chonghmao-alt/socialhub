@@ -913,9 +913,13 @@ export interface AssignedLegBar {
   ratio: number
 }
 
+export const MAX_ASSIGNED_LEGS = 4
+
 export interface AssignedLegModel {
   name: string
-  head: string
+  // head 拆成不拆词的段（标的｜期权段 / 股票段）：只在段与段之间允许折行，
+  // 避免「买入 200 股」被拆成「买入」/「200 股」两行
+  headUnits: string[]
   bars: AssignedLegBar[]
   note: string
   netText: string
@@ -931,6 +935,8 @@ export interface AssignedModel {
   contracts: number
   // 算得出净盈亏的笔数：股票腿未平且无行情的条目净额为 null，不进合计
   netCount: number
+  // 笔数超过 MAX_ASSIGNED_LEGS 时被折叠的其余笔；合计口径仍包含它们
+  restText: string
 }
 
 export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null => {
@@ -952,7 +958,8 @@ export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null
     const type = String(row.option_type || '').trim().toUpperCase()
     const optionPart = type === 'PUT' || type === 'CALL' ? `卖出 ${type}${strikeText ? ` ${strikeText}` : ''}` : ''
     const stockPart = `${action} ${shares.toLocaleString('en-US')} 股${!optionPart && strikeText ? ` ${strikeText}` : ''}`
-    const head = [optionPart, stockPart].filter(Boolean).join(' · ')
+    // 有期权段时拆成两段（段间用「 · 」连接、允许折行）；没有期权段就一段，不留多余的连接符
+    const headUnits = optionPart ? [`${name}｜${optionPart}`, stockPart] : [`${name}｜${stockPart}`]
 
     const bars: { label: string; text: string; value: number }[] = []
     let net: number | null = null
@@ -976,29 +983,50 @@ export const buildAssignedModel = (payload: ReviewPayload): AssignedModel | null
       note = '股票腿未平，暂无行情'
     }
 
-    return { name, head, bars, note, net }
+    return { name, headUnits, bars, note, net }
   })
 
-  const maxAbs = Math.max(1e-9, ...raw.flatMap((leg) => leg.bars.map((bar) => Math.abs(bar.value))))
-  const legs: AssignedLegModel[] = raw.map((leg) => ({
+  // 按金额量级降序（净额算不出时退化为各腿绝对值之和），只逐笔展示前 MAX_ASSIGNED_LEGS 笔：
+  // 3 笔起 useCardFit 就要整体缩小、7 笔到 0.5 下限、8 笔以上底部会被裁掉，折叠比缩到读不清好。
+  // 合计与副标笔数仍是全部笔的口径。
+  const rankOf = (leg: { net: number | null; bars: { value: number }[] }): number =>
+    leg.net !== null ? Math.abs(leg.net) : leg.bars.reduce((sum, bar) => sum + Math.abs(bar.value), 0)
+  const sorted = [...raw].sort((a, b) => rankOf(b) - rankOf(a))
+  const shown = sorted.slice(0, MAX_ASSIGNED_LEGS)
+  const hidden = sorted.slice(MAX_ASSIGNED_LEGS)
+
+  // 条长基准只取展示出来的这几笔：被折叠的那笔若金额最大，会把看得见的条全压短
+  const maxAbs = Math.max(1e-9, ...shown.flatMap((leg) => leg.bars.map((bar) => Math.abs(bar.value))))
+  const legs: AssignedLegModel[] = shown.map((leg) => ({
     name: leg.name,
-    head: leg.head,
+    headUnits: leg.headUnits,
     note: leg.note,
     netValue: leg.net,
     netText: leg.net === null ? '' : coverMoney(leg.net),
     bars: leg.bars.map((bar) => ({ ...bar, ratio: Math.abs(bar.value) / maxAbs })),
   }))
 
-  const nets = legs.filter((leg) => leg.netValue !== null).map((leg) => leg.netValue as number)
+  const nets = raw.filter((leg) => leg.net !== null).map((leg) => leg.net as number)
   const netValue = nets.reduce((sum, value) => sum + value, 0)
+
+  const hiddenNets = hidden.map((leg) => leg.net).filter((value): value is number => value !== null)
+  let restText = ''
+  if (hidden.length) {
+    const restSum = hiddenNets.reduce((sum, value) => sum + value, 0)
+    if (hiddenNets.length === hidden.length) restText = `其余 ${hidden.length} 笔合计 ${coverMoney(restSum)}`
+    else if (hiddenNets.length > 0) restText = `其余 ${hidden.length} 笔合计 ${coverMoney(restSum)}（不含 ${hidden.length - hiddenNets.length} 笔未平）`
+    else restText = `其余 ${hidden.length} 笔净额待定`
+  }
+
   return {
     weekCode: coverIsoWeekCode(payload.week_start || ''),
     range: `${coverMonthDay(payload.week_start || '')}–${coverMonthDay(payload.week_end || '')}`,
     legs,
     netText: coverMoney(netValue),
     netValue,
-    contracts: legs.length,
+    contracts: raw.length,
     netCount: nets.length,
+    restText,
   }
 }
 
@@ -1432,7 +1460,7 @@ export const WeeklyAssignedCard: React.FC<{
             {model.netCount > 0 && (
               <div style={{ marginTop: 16, display: 'flex', alignItems: 'baseline', gap: 12 }}>
                 <span style={{ fontSize: 21, color: subColor, whiteSpace: 'nowrap' }}>
-                  {model.legs.length > 1 ? '净盈亏合计' : '净盈亏'}
+                  {model.contracts > 1 ? '净盈亏合计' : '净盈亏'}
                 </span>
                 <span
                   style={{
@@ -1446,9 +1474,9 @@ export const WeeklyAssignedCard: React.FC<{
                   {model.netText}
                 </span>
                 {/* 有条目算不出净额（股票腿未平且无行情）时，合计只是部分之和，必须说清 */}
-                {model.netCount < model.legs.length && (
+                {model.netCount < model.contracts && (
                   <span style={{ fontSize: 19, color: subColor, whiteSpace: 'nowrap' }}>
-                    不含 {model.legs.length - model.netCount} 笔未平
+                    不含 {model.contracts - model.netCount} 笔未平
                   </span>
                 )}
               </div>
@@ -1458,14 +1486,20 @@ export const WeeklyAssignedCard: React.FC<{
           <div style={{ display: 'flex', flexDirection: 'column', gap: 26 }}>
             {model.legs.map((leg, i) => (
               <div key={`${i}-${leg.name}`}>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
-                  {/* 允许换行而不是省略号：港股 5 位代码 + 大股数的长 head 被截断比换行糟得多 */}
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 25, fontWeight: 700, lineHeight: 1.35, wordBreak: 'break-word' }}>
-                    {leg.name}｜{leg.head}
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                  {/* 段内不拆词、只在段与段之间折行：head 被截断或把「买入 200 股」拆成两行都比折行糟 */}
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 23, fontWeight: 700, lineHeight: 1.35 }}>
+                    {leg.headUnits.map((unit, idx) => (
+                      <React.Fragment key={idx}>
+                        {idx > 0 && ' · '}
+                        <span style={{ whiteSpace: 'nowrap' }}>{unit}</span>
+                      </React.Fragment>
+                    ))}
                   </span>
-                  {/* 行内净只在多笔时给（跨笔对比要用）；1 笔时它与上面的数字完全相同 */}
-                  {model.legs.length > 1 && leg.netText && (
-                    <span style={{ fontFamily: MONO_STACK, fontSize: 24, fontWeight: 700, color: (leg.netValue ?? 0) >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
+                  {/* 行内净只在多笔时给（跨笔对比要用）；1 笔时它与上面的数字完全相同。
+                      与 head 顶对齐（head 折行时净仍贴第一行） */}
+                  {model.contracts > 1 && leg.netText && (
+                    <span style={{ fontFamily: MONO_STACK, fontSize: 23, fontWeight: 700, lineHeight: 1.35, color: (leg.netValue ?? 0) >= 0 ? accent : negative, whiteSpace: 'nowrap' }}>
                       净 {leg.netText}
                     </span>
                   )}
@@ -1501,6 +1535,9 @@ export const WeeklyAssignedCard: React.FC<{
               </div>
             ))}
           </div>
+
+          {/* 超过 MAX_ASSIGNED_LEGS 笔时被折叠的其余笔：合计口径不变，这里只说明没逐笔画出来 */}
+          {model.restText && <div style={{ fontSize: 21, lineHeight: 1.5, color: subColor }}>{model.restText}</div>}
 
           <div style={{ fontSize: 18, lineHeight: 1.5, color: subColor }}>{caliberNote}</div>
         </div>
