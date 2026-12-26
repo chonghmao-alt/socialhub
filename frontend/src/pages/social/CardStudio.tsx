@@ -1316,7 +1316,7 @@ export const WeeklyTopListCard: React.FC<{
                   </span>
                   <span style={{ fontFamily: MONO_STACK, fontSize: 20, color: subColor, whiteSpace: 'nowrap' }}>{row.contracts} 笔</span>
                   {row.perText && (
-                    <span style={{ fontFamily: MONO_STACK, fontSize: 18, color: subColor, whiteSpace: 'nowrap' }}>单笔 {row.perText}</span>
+                    <span style={{ fontFamily: MONO_STACK, fontSize: 18, color: subColor, whiteSpace: 'nowrap' }}>· 单笔 {row.perText}</span>
                   )}
                   <span style={{ minWidth: 112, textAlign: 'right', fontFamily: MONO_STACK, fontSize: 26, fontWeight: 700, color: toneColor, whiteSpace: 'nowrap' }}>
                     {row.pnlText}
